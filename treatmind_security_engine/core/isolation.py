@@ -40,6 +40,7 @@ import signal
 import time
 from dataclasses import dataclass
 
+from .base_scanner import attach_collected_details
 from .result import ExecutionStatus, ToolExecution
 
 START_METHOD_ENV = "TREATMIND_SCANNER_START_METHOD"
@@ -88,9 +89,13 @@ def _child_main(scanner, connection, start_gate=None) -> None:
     # parent confirms Job Object membership and opens this gate.
     if start_gate is not None:
         start_gate.wait()
+    # Some analyzers (angr, unicorn) start a bounded worker of their own, which a
+    # daemonic process may not do. The worker stays in this process group or Job
+    # Object, so the parent's deadline still stops it.
+    multiprocessing.current_process().daemon = False
     message = None
     try:
-        execution = scanner.run_scan()
+        execution = attach_collected_details(scanner, scanner.run_scan())
         message = ("ok", execution)
     except BaseException as exc:  # reported, never re-raised across the boundary
         message = ("error", type(exc).__name__, str(exc)[:500])
@@ -453,6 +458,9 @@ def run_scan_isolated(scanner, deadline: ScannerDeadline, *, start_method: str |
     if not isinstance(deadline, ScannerDeadline):
         raise TypeError("deadline must be a ScannerDeadline")
     method = start_method or default_start_method()
+    preferred = getattr(scanner, "isolation_start_method", None)
+    if start_method is None and method is not None and preferred in multiprocessing.get_all_start_methods():
+        method = preferred
     name = getattr(scanner, "name", "scanner")
     if method is None:
         return ToolExecution(name, ExecutionStatus.NOT_SUPPORTED,

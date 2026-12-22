@@ -14,6 +14,7 @@ from .scanners.infrastructure import register_infrastructure_plugins
 from .scanners.network import register_network_plugins
 from .scanners.reconnaissance import register_reconnaissance_plugins
 from .scanners.web import register_web_plugins
+from .scanners.blue_team import BLUE_TEAM_SCANNERS, DEFENSIVE_TARGET_TYPES, register_blue_team_plugins
 
 
 def build_default_plugin_manager(registerers=None) -> PluginManager:
@@ -23,6 +24,7 @@ def build_default_plugin_manager(registerers=None) -> PluginManager:
         register_reconnaissance_plugins, register_network_plugins, register_web_plugins,
         register_api_plugins, register_infrastructure_plugins,
         register_authentication_plugins, register_binary_plugins,
+        register_blue_team_plugins,
     )
     for register in selected_registerers:
         manager = register(manager)
@@ -42,6 +44,7 @@ class SecurityEngine:
     def __init__(self, config: EngineConfig | None = None):
         self.config = config or EngineConfig()
         self.plugin_manager = self.config.plugin_manager or build_default_plugin_manager()
+        self._uses_default_plugins = self.config.plugin_manager is None
         if not isinstance(self.plugin_manager, PluginManager):
             raise TypeError("config.plugin_manager must be a PluginManager")
 
@@ -63,8 +66,20 @@ class SecurityEngine:
             if not current_scope:
                 candidate = copy.copy(target)
                 candidate.authorized_scope = requested_scope
-        manager = self.plugin_manager.select(scanners) if scanners is not None else self.plugin_manager
+        manager = self.plugin_manager.select(scanners) if scanners is not None else self._implicit_plugins(candidate)
         return SecurityOrchestrator(manager, self.config.scope_manager, deadlines=deadlines).assess(candidate)
+
+    def _implicit_plugins(self, target) -> PluginManager:
+        """Plugins to run when the caller names none.
+
+        Callers that assessed an IP address, domain, capture, or binary before the
+        Blue Team adapters existed keep the same scanner set. Name the adapters in
+        ``scanners`` to add them; evidence-only targets always use them.
+        """
+        if not self._uses_default_plugins or getattr(target, "target_type", None) in DEFENSIVE_TARGET_TYPES:
+            return self.plugin_manager
+        defensive = {scanner.name for scanner in BLUE_TEAM_SCANNERS}
+        return self.plugin_manager.select(name for name in self.plugin_manager.names() if name not in defensive)
 
     def generate_report(self, assessment: Any, format: str = "json",
                         output_dir: str = "./reports"):

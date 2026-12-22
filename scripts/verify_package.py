@@ -10,7 +10,7 @@ Steps (all output goes to a temporary or explicitly chosen directory):
 3. Rebuild a wheel from the sdist and compare its file list with the first wheel.
 4. Create a clean virtual environment and install only the wheel, offline
    (``--no-index --no-deps``), so no optional scanner dependency is present.
-5. Import every subpackage from outside the source tree, run the three console
+5. Import every subpackage from outside the source tree, run the console
    scripts, and check that a scanner reports NOT_INSTALLED for its missing package.
 
 The script makes no network requests. Building with ``--no-isolation`` uses the
@@ -35,10 +35,11 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 PACKAGE = "treatmind_security_engine"
-SUBPACKAGES = ("agent", "core", "events", "policy", "registry", "reporting", "scanners", "targets")
-SCRIPTS = ("treatmind-recon", "treatmind-dashboard", "treatmind-web-dashboard")
+SUBPACKAGES = ("agent", "core", "events", "policy", "registry", "reporting", "scanners",
+               "scanners/blue_team", "targets", "verification")
+SCRIPTS = ("treatmind-recon", "treatmind-dashboard", "treatmind-web-dashboard", "treatmind-verify")
 EXTRAS = {"recon", "network", "interface-inventory", "web", "api", "infrastructure", "auth",
-          "binary", "reporting", "ai", "all", "dev"}
+          "binary", "blue", "reporting", "ai", "all", "dev"}
 FORBIDDEN_PARTS = ("tests/", "/data/", ".db", ".lock", "__pycache__", ".pyc", ".egg-info/PKG-INFO.bak")
 DEFAULT_EPOCH = "1767225600"  # 2026-01-01T00:00:00Z
 
@@ -94,6 +95,11 @@ def inspect_wheel(wheel: Path, check: Check) -> list[str]:
     metadata, entry_points, names = wheel_metadata(wheel)
     for sub in SUBPACKAGES:
         check(f"wheel contains {PACKAGE}.{sub}", f"{PACKAGE}/{sub}/__init__.py" in names)
+    package_data = [f"{PACKAGE}/{item.relative_to(ROOT / PACKAGE).as_posix()}"
+                    for folder in ("agent/frontend", "scanners/blue_team/content")
+                    for item in (ROOT / PACKAGE / folder).rglob("*") if item.is_file() and item.suffix]
+    absent = [item for item in package_data if item not in names]
+    check("wheel ships every frontend asset and detection rule", not absent, ", ".join(absent[:5]))
     for script in SCRIPTS:
         check(f"wheel declares console script {script}", f"{script} =" in entry_points)
     leaked = [name for name in names if any(part in name for part in FORBIDDEN_PARTS)]
@@ -160,7 +166,7 @@ def clean_install(wheel: Path, check: Check, python: str) -> None:
         env = {key: value for key, value in os.environ.items()
                if key not in {"PYTHONPATH", "PYTHONHOME", "TREATMIND_DASHBOARD_TOKEN"}}
         env["PYTHONDONTWRITEBYTECODE"] = "1"
-        modules = [PACKAGE] + [f"{PACKAGE}.{sub}" for sub in SUBPACKAGES] + [
+        modules = [PACKAGE] + [f"{PACKAGE}.{sub.replace('/', '.')}" for sub in SUBPACKAGES] + [
             f"{PACKAGE}.cli", f"{PACKAGE}.engine", f"{PACKAGE}.agent.runtime", f"{PACKAGE}.agent.web_dashboard",
             f"{PACKAGE}.agent.dashboard", f"{PACKAGE}.agent.provider_planner", f"{PACKAGE}.agent.ai_providers",
             f"{PACKAGE}.core.isolation"]

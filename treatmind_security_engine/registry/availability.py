@@ -337,7 +337,7 @@ class ToolAvailabilityInspector:
     def _inspect(self, definition: ToolDefinition, probe: AvailabilityProbe, key: tuple, verify: bool) -> ToolAvailability:
         package_names = probe.packages or definition.required_dependencies
         packages = tuple((name, self._package_available(name)) for name in package_names)
-        executables = tuple((name, shutil.which(name) is not None) for name in probe.executables)
+        executables = tuple((name, self._executable_available(name)) for name in probe.executables)
         # Only report whether configured. Values and secret material are never returned.
         config_names = tuple(dict.fromkeys((*definition.required_configuration, *probe.configuration)))
         configuration = tuple((name, bool(os.environ.get(name))) for name in config_names)
@@ -433,6 +433,14 @@ class ToolAvailabilityInspector:
             return importlib.util.find_spec(name) is not None
         except (ImportError, ValueError):
             return False
+
+    @staticmethod
+    def _executable_available(name: str) -> bool:
+        """Look on PATH, then beside the interpreter, where pip installs console programs."""
+        if shutil.which(name) is not None:
+            return True
+        suffix = ".exe" if os.name == "nt" else ""
+        return os.path.isfile(os.path.join(os.path.dirname(sys.executable), name + suffix))
 
     @staticmethod
     def _privilege_held(name: str) -> bool:

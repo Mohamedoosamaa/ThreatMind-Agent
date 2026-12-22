@@ -398,6 +398,8 @@ class AngrAnalyzer(BinaryScanner):
 
 
 class FridaAnalyzer(BinaryScanner):
+    # The dependency check starts Frida's native threads, which do not survive a fork.
+    isolation_start_method = "spawn"
     name = "frida"
     module = "frida"
     formats = {"PE", "ELF", "Mach-O"}

@@ -1,0 +1,24 @@
+title: Encoded PowerShell Command Line
+id: 6a1f7f5e-6f0e-4f3f-9a39-6a5a0b1c1d01
+status: experimental
+description: PowerShell was started with an encoded command.
+author: TreatMind
+tags:
+  - attack.execution
+  - attack.t1059.001
+logsource:
+  category: process_creation
+  product: windows
+detection:
+  image:
+    Image|endswith:
+      - '\powershell.exe'
+      - '\pwsh.exe'
+  encoded:
+    CommandLine|contains:
+      - ' -enc '
+      - ' -EncodedCommand '
+  condition: image and encoded
+falsepositives:
+  - Management software that wraps scripts in encoded commands
+level: high

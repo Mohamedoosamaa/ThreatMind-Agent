@@ -1,5 +1,6 @@
 from datetime import datetime, timezone
 from .assessment import FindingCorrelator, FindingDeduplicator, FindingNormalizer, RiskAssessmentEngine
+from .base_scanner import attach_collected_details
 from .isolation import ScannerDeadline, run_scan_isolated
 from .result import AssessmentResult, ExecutionStatus, ToolExecution
 from .scope_manager import ScopeManager
@@ -52,7 +53,7 @@ class SecurityOrchestrator:
                     result.executions.append(ToolExecution(scanner.name, status, message.split(": ", 1)[-1]))
                     continue
                 deadline = self.deadlines.get(scanner.name)
-                execution = run_scan_isolated(scanner, deadline) if deadline else scanner.run_scan()
+                execution = run_scan_isolated(scanner, deadline) if deadline else attach_collected_details(scanner, scanner.run_scan())
                 execution.tool = scanner.name
                 result.executions.append(execution)
             except Exception as exc:

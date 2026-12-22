@@ -13,7 +13,11 @@ from .scanners.api import register_api_plugins
 from .scanners.infrastructure import register_infrastructure_plugins
 from .scanners.authentication import register_authentication_plugins
 from .scanners.binary import register_binary_plugins
-from .targets import APITarget, AuthenticationTarget, BinaryTarget, CaptureTarget, DockerTarget, DomainTarget, IPAddressTarget, InterfaceTarget, LinuxTarget, NetworkTarget, WebTarget, WindowsTarget
+from .scanners.blue_team import DEFENSIVE_TARGET_TYPES, register_blue_team_plugins
+from .targets import (APITarget, ArtifactTarget, AuthenticationTarget, BinaryTarget, CaptureTarget, CertificateTarget,
+                      ConfigTarget, DirectoryTarget, DockerTarget, DomainTarget, HostTarget, IPAddressTarget,
+                      InterfaceTarget, LinuxTarget, LogTarget, ManifestTarget, MemoryTarget, NetworkTarget, WebTarget,
+                      WindowsTarget)
 
 
 def _render_summary(result):
@@ -49,9 +53,13 @@ EXIT_INCOMPLETE_COVERAGE = 3  # only with --exit-codes distinct
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description="TreatMind authorized security assessment")
-    parser.add_argument("--target", required=True, help="Domain, URL, IP/CIDR, PCAP path, or interface name")
-    parser.add_argument("--type", required=True, choices=("domain", "web", "api", "auth", "binary", "ip", "network", "linux", "windows", "docker", "pcap", "interface"))
-    parser.add_argument("--scope", required=True, action="append", help="Authorized hostname, IP, or CIDR; repeatable")
+    parser.add_argument("--target", required=True, help="Domain, URL, IP/CIDR, interface name, 'localhost', or the path of a file or directory to analyze")
+    parser.add_argument("--type", required=True, choices=("domain", "web", "api", "auth", "binary", "ip", "network", "linux", "windows", "docker", "pcap", "interface",
+                                                             "artifact", "log", "config", "manifest", "certificate", "memory", "directory", "host"))
+    parser.add_argument("--scope", required=True, action="append", help="Authorized hostname, IP, CIDR, or file/directory path; repeatable")
+    parser.add_argument("--blue-team", action="store_true",
+                        help="Also run the defensive tools that support an ip, domain, pcap, or binary target. "
+                             "Configured reputation and SIEM services then receive the target's value")
     parser.add_argument("--api-base-url", help="Explicit authorized API server URL for a local/remote OpenAPI document")
     parser.add_argument("--timeout", type=float, default=8.0, help="API request timeout in seconds")
     parser.add_argument("--max-cases", type=int, default=5, help="Maximum generated API cases (1-50)")
@@ -101,7 +109,9 @@ def main(argv=None):
             args.ports = NmapScanner.normalize_ports(args.ports)
         except ValueError as exc:
             parser.error(str(exc))
-    target_cls = {"domain": DomainTarget, "web": WebTarget, "api": APITarget, "auth": AuthenticationTarget, "binary": BinaryTarget, "ip": IPAddressTarget, "network": NetworkTarget, "linux": LinuxTarget, "windows": WindowsTarget, "docker": DockerTarget, "pcap": CaptureTarget, "interface": InterfaceTarget}[args.type]
+    target_cls = {"domain": DomainTarget, "web": WebTarget, "api": APITarget, "auth": AuthenticationTarget, "binary": BinaryTarget, "ip": IPAddressTarget, "network": NetworkTarget, "linux": LinuxTarget, "windows": WindowsTarget, "docker": DockerTarget, "pcap": CaptureTarget, "interface": InterfaceTarget,
+                  "artifact": ArtifactTarget, "log": LogTarget, "config": ConfigTarget, "manifest": ManifestTarget, "certificate": CertificateTarget,
+                  "memory": MemoryTarget, "directory": DirectoryTarget, "host": HostTarget}[args.type]
     try:
         if args.type == "api":
             target = APITarget(args.target, "api", args.scope, base_url=args.api_base_url, timeout=args.timeout, max_cases=args.max_cases, concurrency=args.concurrency, auth_env=args.auth_env, allow_state_changing=args.allow_state_changing, isolated_test_environment=args.isolated_test_environment)
@@ -118,10 +128,12 @@ def main(argv=None):
         if args.enable_smb: target.available_services.append("smb")
         if args.report_format and args.output:
             parser.error("--output is for legacy JSON output; use --output-dir with --report-format")
-        plugins = build_default_plugin_manager((register_reconnaissance_plugins, register_network_plugins,
-                                                register_web_plugins, register_api_plugins,
-                                                register_infrastructure_plugins, register_authentication_plugins,
-                                                register_binary_plugins))
+        registerers = [register_reconnaissance_plugins, register_network_plugins, register_web_plugins,
+                       register_api_plugins, register_infrastructure_plugins, register_authentication_plugins,
+                       register_binary_plugins]
+        if args.blue_team or args.type in DEFENSIVE_TARGET_TYPES:
+            registerers.append(register_blue_team_plugins)
+        plugins = build_default_plugin_manager(tuple(registerers))
         if args.scanner_timeout is not None:
             from .core.isolation import ScannerDeadline
             deadlines = {name: ScannerDeadline(args.scanner_timeout) for name in plugins.names()}

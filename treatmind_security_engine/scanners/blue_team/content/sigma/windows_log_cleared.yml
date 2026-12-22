@@ -1,0 +1,18 @@
+title: Windows Security Log Cleared
+id: 6a1f7f5e-6f0e-4f3f-9a39-6a5a0b1c1d03
+status: experimental
+description: The Windows Security event log was cleared.
+author: TreatMind
+tags:
+  - attack.defense_evasion
+  - attack.t1070.001
+logsource:
+  product: windows
+  service: security
+detection:
+  selection:
+    EventID: 1102
+  condition: selection
+falsepositives:
+  - Planned log maintenance
+level: high

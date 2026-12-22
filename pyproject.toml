@@ -94,13 +94,29 @@ binary = [
     "construct>=2.10.68",
     "psutil>=5.9",
 ]
+# Blue Team adapters that need a Python library. Suricata and Lynis are system
+# programs. Checkov pins versions that conflict with other scanners, so install
+# it in its own environment (for example with pipx) and keep it on PATH.
+blue = [
+    "requests>=2.31",
+    "dpkt>=1.9.8",
+    "psutil>=5.9",
+    "PyYAML>=6.0",
+    "yara-python>=4.5",
+    "yara-x>=1.0",
+    "pysigma>=1.0",
+    "oletools>=0.60.2",
+    "volatility3>=2.8",
+    "pip-audit>=2.7",
+    "cryptography>=42.0",
+]
 reporting = ["reportlab>=4.4.9"]
 # Opt-in AI planner provider (Claude via the official Anthropic SDK). Installing
 # it never enables paid calls; TREATMIND_PLANNER_PROVIDER=anthropic does.
 ai = ["anthropic>=2.23"]
 sovereigneg = ["openai>=1.0"]
 all = [
-    "treatmind-security-engine[recon,network,web,api,infrastructure,auth,binary,reporting,ai,sovereigneg]",
+    "treatmind-security-engine[recon,network,web,api,infrastructure,auth,binary,blue,reporting,ai,sovereigneg]",
 ]
 dev = [
     "pytest>=7",
@@ -111,6 +127,7 @@ dev = [
 treatmind-recon = "treatmind_security_engine.cli:main"
 treatmind-dashboard = "treatmind_security_engine.agent.dashboard:main"
 treatmind-web-dashboard = "treatmind_security_engine.agent.web_dashboard:main"
+treatmind-verify = "treatmind_security_engine.verification.__main__:main"
 
 [tool.setuptools]
 include-package-data = false
@@ -119,7 +136,8 @@ include-package-data = false
 include = ["treatmind_security_engine*"]
 
 [tool.setuptools.package-data]
-"treatmind_security_engine.agent" = ["frontend/*.html", "frontend/*.js", "frontend/*.css"]
+"treatmind_security_engine.agent" = ["frontend/*.html", "frontend/*.js", "frontend/*.css", "frontend/*.svg"]
+"treatmind_security_engine.scanners.blue_team" = ["content/*.yar", "content/*.rules", "content/sigma/*.yml"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

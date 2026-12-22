@@ -1,11 +1,38 @@
+import json
 from abc import ABC, abstractmethod
 from .result import ToolExecution
+
+# Bulky or duplicated raw fields that never belong in a stored result.
+_OMITTED_RAW_FIELDS = frozenset({"findings"})
+_MAX_DETAIL_CHARACTERS = 512 * 1024
+
+
+def attach_collected_details(scanner, execution: ToolExecution) -> ToolExecution:
+    """Return what a scanner collected, not only its findings.
+
+    Several adapters keep their parsed metadata on ``raw_results`` and return only
+    findings, which left the caller with an empty result when nothing was wrong.
+    """
+    raw = getattr(scanner, "raw_results", None)
+    if not isinstance(execution, ToolExecution) or execution.details or not isinstance(raw, dict) or not raw:
+        return execution
+    details = {str(key): value for key, value in raw.items()
+               if str(key).casefold() not in _OMITTED_RAW_FIELDS and not (key in ("html", "body") and isinstance(value, str))}
+    try:
+        encoded = json.dumps(details, default=str)
+    except (TypeError, ValueError, RecursionError):
+        return execution
+    execution.details = (json.loads(encoded) if len(encoded) <= _MAX_DETAIL_CHARACTERS
+                         else {"details_omitted": "The collected metadata exceeded the result size limit."})
+    return execution
 
 
 class BaseScanner(ABC):
     """Common scanner lifecycle; implementations return honest execution states."""
     name = "base"
     supported_target_types: set[str] = set()
+    # Start method for the deadline-bounded child process; None uses the platform default.
+    isolation_start_method: str | None = None
 
     def initialize(self, target): self.target = target
     def is_compatible(self, target):

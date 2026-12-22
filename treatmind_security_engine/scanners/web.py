@@ -354,7 +354,9 @@ class WAFScanner(WebScanner):
         item=raw[0] if isinstance(raw,list) and raw else raw
         if not isinstance(item,dict):return {"detected":None,"vendor":None,"evidence":str(item)[:500],"findings":[]}
         vendor=item.get("firewall") or item.get("waf") or item.get("vendor")
-        detected=bool(vendor) if vendor else False
+        # WAFW00F writes the text "None" when it identifies nothing.
+        if str(vendor or "").strip().casefold() in {"","none"} or item.get("detected") is False:vendor=None
+        detected=bool(vendor)
         findings=[]
         if vendor:findings.append({"title":"Web application firewall detected","description":"WAFW00F identified a possible WAF vendor.","severity":Severity.INFORMATIONAL,"evidence":{"vendor":vendor},"classification":"observation"})
         return {"detected":detected,"vendor":vendor,"evidence":item,"findings":findings}

@@ -2,6 +2,7 @@
 from types import MappingProxyType
 
 from ..registry.models import SafetyClassification, ToolCategory, ToolDefinition
+from ..registry.platform_catalog import PLATFORM_TOOL_BINDINGS
 
 
 def _tool(tool_id, display, description, targets, operation, category, dependencies, timeout=60, configuration=(), safety=SafetyClassification.SAFE_READ_ONLY, maximum_timeout=None):
@@ -55,7 +56,7 @@ class _TrustedExecutionBinding:
 # used as the source of execution trust.
 _TRUSTED_EXECUTION_BINDINGS = MappingProxyType({
     definition.tool_id: _TrustedExecutionBinding(definition, scanner_id)
-    for definition, scanner_id in DEFAULT_TOOL_BINDINGS
+    for definition, scanner_id in (*DEFAULT_TOOL_BINDINGS, *PLATFORM_TOOL_BINDINGS)
 })
 
 
@@ -117,9 +118,22 @@ def reviewed_fallbacks(tool_id, operation_id):
             yield value
 
 
-def default_safe_execution_operations():
-    """Return the conservative automatic operation set as immutable ID pairs."""
+def _safe_operations(tool_ids):
     return tuple(sorted((item.tool_id, operation_id)
                         for item in _TRUSTED_EXECUTION_BINDINGS.values()
-                        if item.safety_classification is SafetyClassification.SAFE_READ_ONLY
+                        if item.tool_id in tool_ids and item.safety_classification is SafetyClassification.SAFE_READ_ONLY
                         for operation_id in item.operation_ids))
+
+
+def default_safe_execution_operations():
+    """Return the conservative automatic operation set as immutable ID pairs.
+
+    It covers the default registry only, so an existing integration never starts
+    running additional tools because the platform catalog grew.
+    """
+    return _safe_operations({definition.tool_id for definition, _ in DEFAULT_TOOL_BINDINGS})
+
+
+def platform_safe_execution_operations():
+    """Return every reviewed SAFE_READ_ONLY operation in the platform catalog."""
+    return _safe_operations(set(_TRUSTED_EXECUTION_BINDINGS))
