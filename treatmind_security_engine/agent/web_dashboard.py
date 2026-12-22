@@ -37,6 +37,16 @@ def _unique_object(pairs):
     return result
 
 
+def _parse_query(raw: str) -> dict[str, list[str]]:
+    """Strictly parse a query string, treating an absent query as no parameters.
+
+    ``parse_qs("", strict_parsing=True)`` raises ``ValueError`` on Python 3.10 but
+    returns ``{}`` on 3.11+, so every request without a query was answered 400 on
+    3.10. Malformed, non-empty queries are still rejected on every version.
+    """
+    return parse_qs(raw, strict_parsing=True) if raw else {}
+
+
 class SQLiteAssessmentReader:
     """Read-only SQLite view; opening it does not acquire runtime ownership."""
 
@@ -727,7 +737,7 @@ def create_dashboard_server(database: str | Path, *, host: str = "127.0.0.1", po
                     self._send(200, body, content_type)
                     return
                 if parsed.path == "/api/assessments":
-                    query = parse_qs(parsed.query, strict_parsing=True)
+                    query = _parse_query(parsed.query)
                     allowed = {"limit", "before_created_at", "before_assessment_id", "state"}
                     if set(query) - allowed:
                         self._json(400, {"error": "unsupported query parameter"})
@@ -790,7 +800,7 @@ def create_dashboard_server(database: str | Path, *, host: str = "127.0.0.1", po
                         return
                 if parsed.path.startswith("/api/assessments/") and parsed.path.endswith("/events"):
                     assessment_id = parsed.path[len("/api/assessments/"):-len("/events")].strip("/")
-                    query = parse_qs(parsed.query, strict_parsing=True)
+                    query = _parse_query(parsed.query)
                     if set(query) - {"from", "limit"}:
                         self._json(400, {"error": "unsupported query parameter"})
                         return
@@ -808,7 +818,7 @@ def create_dashboard_server(database: str | Path, *, host: str = "127.0.0.1", po
                     return
                 if parsed.path.startswith("/api/assessments/") and parsed.path.endswith("/report"):
                     assessment_id = parsed.path[len("/api/assessments/"):-len("/report")].strip("/")
-                    query = parse_qs(parsed.query, strict_parsing=True)
+                    query = _parse_query(parsed.query)
                     if set(query) - {"format"}:
                         self._json(400, {"error": "unsupported query parameter"})
                         return
@@ -825,7 +835,7 @@ def create_dashboard_server(database: str | Path, *, host: str = "127.0.0.1", po
                     reader.get_assessment(assessment_id)
                     last_event_id = self.headers.get("Last-Event-ID")
                     cursor = int(last_event_id) + 1 if last_event_id is not None else int(
-                        parse_qs(parsed.query, strict_parsing=True).get("from", ["0"])[0])
+                        _parse_query(parsed.query).get("from", ["0"])[0])
                     if cursor < 0:
                         raise ValueError("event cursor must not be negative")
                     if not self.server.stream_slots.acquire(blocking=False):
@@ -859,7 +869,7 @@ def create_dashboard_server(database: str | Path, *, host: str = "127.0.0.1", po
                         self.server.stream_slots.release()
                     return
                 if parsed.path == "/":
-                    query = parse_qs(parsed.query, strict_parsing=True) if parsed.query else {}
+                    query = _parse_query(parsed.query)
                     if set(query) - {"before_created_at", "before_assessment_id"}:
                         self._json(400, {"error": "unsupported query parameter"})
                         return
