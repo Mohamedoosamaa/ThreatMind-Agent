@@ -1,0 +1,54 @@
+# Changelog
+
+## Phase 26 — remediation (2026-12-20)
+
+Remediates the Phase 26 audit findings. Details and evidence: `docs/PHASE26_REMEDIATION_REPORT.md`.
+
+### Breaking changes
+
+- **Crash recovery uses `INTERRUPTED`, not `FAILED`** (P1-04). Assessments left active by a crashed process
+  become `AssessmentState.INTERRUPTED` and emit `assessment.interrupted`; each step that started but did not
+  finish gets `tool.interrupted` with `outcome_certainty: "uncertain"` and `automatic_retry: false`. Code that
+  matched recovered assessments on `FAILED` / `assessment.failed` must also accept the new values.
+- **No mandatory dependencies** (P1-02). `pip install treatmind-security-engine` no longer pulls in scanner
+  libraries; install the extras you use (`recon`, `network`, `web`, `api`, `infrastructure`, `auth`,
+  `binary`, `reporting`, `ai`, or `all`). Missing libraries were already reported as `NOT_INSTALLED`.
+- **Provider failure reason codes are more specific** (P2-04). `provider_error` remains for unclassified
+  errors; connection, timeout, auth, rate-limit, refusal and busy cases now have their own codes.
+- **Unknown assessments return 404** from `/api/assessments/{id}/events` and `/evidence` (previously 200 with
+  an empty list).
+
+### Added
+
+- Optional Claude planner provider `ClaudePlannerProvider` (`ai` extra), opt-in through
+  `TREATMIND_PLANNER_PROVIDER=claude`. Structured output is constrained to policy-approved candidate IDs.
+  Server-side refusal fallback is enabled by default. Calls are bounded by deadline and concurrency.
+- Enforced scanner timeouts: `core/isolation.py` runs a scanner in its own process group and kills it at the
+  deadline. `EngineAdapter` enables this automatically where supported and reports it truthfully to the
+  policy engine. `treatmind-recon --scanner-timeout` is the opt-in for the standalone CLI.
+- Schema versioning: `PRAGMA user_version` + `schema_migrations`, transactional migrations, refusal of
+  newer schemas by the runtime and the dashboards.
+- Offline operation self-tests for `requests`, `httpx`, `beautifulsoup4` (loopback HTTP fixture) and `dns`
+  (loopback UDP responder), so these tools can reach `VERIFIED`. The capability cache key includes `sys.path`.
+- In-process test network guard (`tests/_network_guard.py`, `tests/conftest.py`).
+- `scripts/verify_package.py` (reproducible build plus clean-install verification) and
+  `scripts/provider_smoke.py` (opt-in billed check, requires `--confirm-paid-call`).
+- `.github/workflows/ci.yml`, `.gitignore`, `MANIFEST.in`.
+- `treatmind-recon --exit-codes distinct`: incomplete coverage exits 3 instead of 2.
+- Dashboard: paginated assessment index (newest first, 100 per page, "Older assessments" link), truncation
+  notices on the detail page, and provider/model/configuration-error status on `/capabilities`.
+
+### Fixed
+
+- Committed build output, egg-info, runtime database and lock files removed from version control (P1-01, P3-03).
+- Hypothesis no longer writes `.hypothesis/` to the working tree (P2-07).
+- Ropper/Frida test no longer depends on the environment (P2-01).
+- Packaging metadata includes the README, classifiers and `Requires-Python`; the build needs
+  `setuptools>=70.1`, which avoids the Debian setuptools 68 failure (P3-02, P3-06). The sdist excludes tests (P3-07).
+- Tests that exercise a real optional library skip cleanly when it is absent, so the suite passes without
+  optional dependencies.
+
+### Unchanged by design
+
+- Human approval is still not implemented; `AuthorizationReference.is_verified_human_approval` is always
+  `False` and a reference can never enable an operation (P3-05).

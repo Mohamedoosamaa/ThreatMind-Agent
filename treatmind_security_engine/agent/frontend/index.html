@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#07111f">
+  <meta name="csrf-token" content="">
+  <title>TreatMind Security Operations</title>
+  <link rel="stylesheet" href="/app/styles.css">
+  <script src="/app/app.js" defer></script>
+</head>
+<body>
+  <div class="app-shell">
+    <aside class="sidebar">
+      <a class="brand" href="#/overview" aria-label="TreatMind overview">
+        <span class="brand-icon">TM</span>
+        <span><strong>TreatMind</strong><small>Security operations</small></span>
+      </a>
+      <div class="nav-label">Workspace</div>
+      <nav class="navigation" aria-label="Main navigation">
+        <a href="#/overview" data-view="overview"><span class="nav-glyph">◫</span>Overview</a>
+        <a href="#/assessments" data-view="assessments"><span class="nav-glyph">▤</span>Assessments</a>
+        <a href="#/capabilities" data-view="capabilities"><span class="nav-glyph">◈</span>Capabilities</a>
+        <a href="#/settings" data-view="settings"><span class="nav-glyph">⚙</span>Settings</a>
+      </nav>
+      <div class="sidebar-bottom">
+        <span class="local-state"><i></i>Local dashboard</span>
+        <button id="logout-button" class="logout-button" type="button">Log out</button>
+      </div>
+    </aside>
+
+    <main class="main-content">
+      <header class="topbar">
+        <div><p class="eyebrow">TREATMIND / OPERATIONS</p><h1 id="page-title">Overview</h1></div>
+        <div class="topbar-status"><span class="status-dot"></span><span>Authenticated session</span></div>
+      </header>
+      <div id="alert" class="alert" role="alert" hidden></div>
+      <div id="content" aria-live="polite"><section class="loading-panel">Loading persisted dashboard data…</section></div>
+      <footer>Local-only dashboard · Values shown are read from persisted TreatMind state.</footer>
+    </main>
+  </div>
+</body>
+</html>

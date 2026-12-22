@@ -1,0 +1,14 @@
+# Source distribution contents: the package, its build configuration and the
+# top-level README. Tests, docs, runtime data and build output are excluded.
+include README.md
+include pyproject.toml
+include MANIFEST.in
+prune tests
+prune docs
+prune data
+prune dist
+prune build
+prune scripts
+prune .github
+exclude .env.example requirements.txt requirements-interface-inventory.txt TOOL_INVENTORY.md
+global-exclude *.py[cod] __pycache__ *.db *.db-shm *.db-wal *.lock *.zip *.patch

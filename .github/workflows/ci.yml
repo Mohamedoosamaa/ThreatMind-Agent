@@ -1,0 +1,49 @@
+# Phase 26 (P2-02). Not executed in the Phase 26 environment (no CI runner); the same
+# commands were run locally. No secrets are used and no external target is contacted:
+# the test suite's network guard blocks every non-loopback connection.
+name: ci
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  tests-minimal:
+    name: tests (no optional dependencies, Python ${{ matrix.python }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.10", "3.11", "3.12", "3.13"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - run: python -m pip install ".[dev]"
+      - run: python -m pytest -p no:cacheprovider -q
+
+  tests-full:
+    name: tests (all optional dependencies)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - run: python -m pip install ".[all,dev]"
+      - run: python -m pytest -p no:cacheprovider -q
+
+  package:
+    name: build and verify installed package
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: python -m pip install "setuptools>=70.1" build wheel
+      - run: python scripts/verify_package.py --outdir "$RUNNER_TEMP/pkg" --python python3

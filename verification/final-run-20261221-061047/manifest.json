@@ -1,0 +1,27 @@
+{
+  "verification_started": "2026-12-21T06:10:47.6582058+02:00",
+  "scanner_execution_confirmed": true,
+  "planned_tool": "netaddr",
+  "planned_operation": "analyze_range",
+  "target": "192.168.56.102/32",
+  "project": "TreatMind-Agent",
+  "execution_started": "2026-12-21T04:20:23.253996+00:00",
+  "assessment_id": "3c1e26cd-f3e6-422d-87cf-75c69010d437",
+  "plan": [
+    {
+      "step_id": "step-006-netaddr",
+      "tool_id": "netaddr",
+      "operation_id": "analyze_range",
+      "execution_order": 0
+    }
+  ],
+  "planning_source": "deterministic",
+  "assessment_state": "COMPLETED",
+  "execution_result_count": 1,
+  "reports": {
+    "json": "E:\\Programing\\TreatMind-Agent\\verification\\final-run-20261221-061047\\reports\\treatmind_32_7c38973a-4d6.json",
+    "html": "E:\\Programing\\TreatMind-Agent\\verification\\final-run-20261221-061047\\reports\\treatmind_32_7c38973a-4d6.html"
+  },
+  "verification_finished": "2026-12-21T04:20:27.457269+00:00",
+  "status": "COMPLETED"
+}

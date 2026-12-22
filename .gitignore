@@ -1,0 +1,63 @@
+# Build output (never commit; rebuild with scripts/verify_package.py)
+build/
+dist/
+*.egg-info/
+*.whl
+*.tar.gz
+
+# Python caches and test artifacts
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.hypothesis/
+.coverage
+htmlcov/
+
+# Virtual environments
+.venv/
+.venv-*/
+venv/
+
+# Runtime data: assessment databases, WAL/SHM files, owner locks, reports
+data/
+*.db
+*.db-shm
+*.db-wal
+*.owner-*.lock
+reports/
+
+# Local secrets and configuration
+.env
+.env.*
+!.env.example
+
+# Release deliverables produced outside the source tree
+*.zip
+phase*-changes.patch
+
+# Built release artifacts copied for hand-off
+release/
+
+# Pytest temporary artifacts
+.pytest-tmp/
+.test-tmp/
+.pytest-tmp-*/
+
+# Temporary databases and runtime files
+*.sqlite3
+*.sqlite3-shm
+*.sqlite3-wal
+*.log
+
+# Backup and temporary files
+*.bak
+*.tmp
+
+# Python test and tool caches
+.mypy_cache/
+.ruff_cache/
+.tox/
+.nox/
+
+# Node.js dependencies
+node_modules/

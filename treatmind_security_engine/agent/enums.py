@@ -1,0 +1,19 @@
+from enum import Enum
+
+
+class AgentLifecycleState(str, Enum):
+    PENDING = "PENDING"
+    PLANNING = "PLANNING"
+    POLICY_BLOCKED = "POLICY_BLOCKED"
+    RUNNING = "RUNNING"
+    COMPLETED = "COMPLETED"
+    FAILED = "FAILED"
+    CANCEL_REQUESTED = "CANCEL_REQUESTED"
+    CANCELLED = "CANCELLED"
+    INTERRUPTED = "INTERRUPTED"
+    AI_PLANNER_UNAVAILABLE = "AI_PLANNER_UNAVAILABLE"
+
+
+class PlanningMode(str, Enum):
+    LLM = "llm"
+    DETERMINISTIC = "deterministic"
