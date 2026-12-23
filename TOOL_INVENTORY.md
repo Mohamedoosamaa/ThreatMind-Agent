@@ -1,5 +1,8 @@
 # TreatMind tool and integration inventory
 
+> This file describes the original 39 scanners. For all 62 tools with their current, measured status, see
+> [Tool status report](docs/TOOL_STATUS_REPORT.md).
+
 This inventory describes the modules currently present in the repository. “Main engine” means registration in the default `PluginManager` used by `SecurityEngine` and the CLI. Tests named below are deterministic tests, mocks, or local fixtures unless explicitly described as a controlled local integration. None of them establishes successful scanning against an external or lab target.
 
 ## Architecture map

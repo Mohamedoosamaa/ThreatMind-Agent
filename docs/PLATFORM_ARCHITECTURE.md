@@ -1,0 +1,89 @@
+# Platform architecture
+
+How the dashboard, event log, tool catalog and controlled tests fit together, and why they are built this way.
+
+```
+Browser (/app/)  --  /api/v1  --  PlatformService
+                                    |-- ToolCatalog     installation, configuration, policy, readiness, proof
+                                    |-- EventService    one ordered, persistent event log
+                                    |-- PlatformStore   targets, findings, controlled tests, queries
+                                    |-- health checks and controlled tests
+                                    `-- RuntimeDashboardController -> AgentRuntime -> EngineAdapter -> scanner
+                                                                          planner       scope + policy
+```
+
+## Decisions
+
+**The engine decides, not the planner.** A plan is only a proposal. `EngineAdapter` checks scope and policy again before each
+step. The new decision observer is told the result afterwards and cannot change it.
+
+**Two registries.** `build_default_tool_registry()` still returns the original 11 tools, so existing integrations behave as
+before. `build_platform_tool_registry()` returns all 62 and is used by the dashboard.
+
+**Restricted by default.** A tool that contacts a target or an external service is off until an operator allows it with
+`--enable-operation TOOL.OPERATION`. DNS lookups are the one exception, as before.
+
+**Separate status fields.** One tool can be installed, unconfigured and proven at the same time, so the catalog never merges
+these into one value:
+
+| Field | Question it answers |
+|---|---|
+| `installation_status` | Are its package and programs present? |
+| `registration_status` | Is it in the reviewed catalog? |
+| `configuration_status` | Are the required settings present? |
+| `policy_status` | Does the active policy allow it? |
+| `readiness_status` | Could it run now? |
+| `operational_status` | Did the real tool pass a controlled run in this setup? |
+| `execution_status` | Is it running now? |
+
+`OPERATIONAL` needs a recorded controlled run. If the package, program, scanner code or Python changes afterwards, the
+status becomes `NOT_VERIFIED`.
+
+**One event log, next to the audit history.** Each assessment keeps its own permanent history in `events`. The same
+transaction also writes to `event_log`, which holds sign-ins, health changes and tool tests too and gives every event one
+global position. Retention removes rows from `event_log` only. Both tables are additions, so the database schema version is
+unchanged and older versions can still open the file.
+
+**No secrets in events.** The log refuses payloads with secret-like names or values. Tool output is cleaned and shortened
+before it is stored as evidence. Planner events record the decision and a reason code, never a model's reasoning.
+
+**Declined is not failed.** When a tool finds that a file is not its type, such as a PE parser given an ELF file, the step is
+`tool.skipped` and the assessment continues. If every tool declines, the assessment fails.
+
+## Event stream
+
+`GET /api/v1/events/stream` needs the same authentication as every other request.
+
+- The event ID is the log position. After a disconnect the browser sends `Last-Event-ID` and receives what it missed.
+- `ready`, `heartbeat` (every 15 seconds), `gap` and `closing` are control messages. `gap` means that retention removed
+  events before the client could read them.
+- Streams read from the database by position, so a slow client uses no extra memory. A client that stops reading for 20
+  seconds is disconnected. At most 16 streams run at once.
+- Filters: `severity`, `component`, `assessment_id`, `tool_id`, `status`, `correlation_id`, `event_type` (`tool.*` selects a
+  family), `since`, `until`, `team`.
+
+## API
+
+All paths start with `/api/v1/`. Errors have the form `{"error": "message"}`.
+
+| Method | Path | Purpose |
+|---|---|---|
+| GET | `overview`, `health`, `agent`, `settings`, `session` | State of the platform |
+| GET | `tools`, `tools/{id}` | Catalog and one tool |
+| POST | `tools/refresh` | Check installation and configuration again |
+| POST | `tools/{id}/verify`, `tools/verify` | Run controlled tests |
+| GET, POST | `assessments` | List, or start one |
+| GET | `assessments/{id}` | Steps, decisions and coverage |
+| POST | `assessments/{id}/cancel` | Ask it to stop |
+| POST | `assessments/{id}/reports` | Create a report |
+| GET | `assessments/{id}/reports/{format}` | Download a report |
+| GET | `target-types`, `evidence-files` | What an assessment may use |
+| GET | `findings`, `evidence`, `reports`, `events`, `events/stats` | Results and history |
+
+## Known limits
+
+- A report can be created only while the process that ran the assessment is still running. Existing reports stay available.
+- Cancelling waits for the tool that is running now to finish.
+- An assessment stops at the first tool that fails.
+- The dashboard serves plain HTTP on the local machine only, and sessions end when it restarts.
+- One dashboard process per database. Network file systems are not supported.

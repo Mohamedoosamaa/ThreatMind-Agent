@@ -1,5 +1,34 @@
 # Changelog
 
+## Platform completion
+
+Details: `docs/AUDIT_AND_ROADMAP.md`, `docs/PLATFORM_ARCHITECTURE.md`, `docs/TOOL_STATUS_REPORT.md`.
+
+### Added
+
+- 23 Blue Team tools and the `blue` dependency group. The platform catalog now holds 62 unique tools.
+- `treatmind-verify`: runs real tools on sample data and records whether each one works on this machine.
+- Central event log with filtering, correlation and retention, and the live stream `/api/v1/events/stream`.
+- `/api/v1` interface and a rebuilt dashboard at `/app/`.
+- Dashboard options `--evidence-directory`, `--enable-operation`, `--allow-external-verification`,
+  `--event-retention-days` and `--maximum-events`.
+- Optional collection of cleaned tool output as evidence. The dashboard turns it on.
+
+### Changed
+
+- A tool that does not support a target now gives `tool.skipped` instead of failing the assessment. If every tool declines,
+  the assessment still fails.
+- `--enable-nmap` now adds Nmap to the allowed operations instead of replacing them.
+- After sign-in the dashboard opens `/app/`. The basic pages stay at `/`.
+- The dashboard stops cleanly on SIGTERM.
+
+### Fixed
+
+- Dashboard requests without a query string were rejected on Python 3.10.
+- The LDAP check without credentials always reported a failure.
+- angr and unicorn deadlines, Frida process lookup, PyShark packet loss, a WAFW00F result without a match, and PCAPNG files
+  in dpkt.
+
 ## Phase 26 — remediation (2026-12-20)
 
 Remediates the Phase 26 audit findings. Details and evidence: `docs/PHASE26_REMEDIATION_REPORT.md`.

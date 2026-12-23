@@ -2,6 +2,30 @@
 
 Standalone, scope-controlled Python security assessment module. Phase 1 provides target validation, plugin lifecycle, orchestration, and normalized findings. Phase 2 adds read-only reconnaissance using DNS, WHOIS, RDAP, domain parsing, Shodan, and Censys. Phase 3 adds active conservative Nmap assessment, offline packet analysis, network range analysis, and local interface inventory.
 
+## Dashboard quick start
+
+Linux or macOS, Python 3.10 to 3.13. Everything is installed inside `.venv`.
+
+```bash
+python3 -m venv .venv
+.venv/bin/pip install ".[all]"
+mkdir -p data evidence
+export TREATMIND_DASHBOARD_TOKEN="$(python3 -c 'import secrets; print(secrets.token_urlsafe(32))')"
+echo "$TREATMIND_DASHBOARD_TOKEN"
+.venv/bin/treatmind-web-dashboard --database data/treatmind.db --evidence-directory evidence
+```
+
+Open `http://127.0.0.1:8765/` and sign in with the token. Files to analyze go in `evidence/`.
+
+- Tools that contact a target are off by default. Allow one with, for example, `--enable-operation nmap.scan_network`.
+- To prove which tools work on this machine, run `.venv/bin/treatmind-verify --database data/treatmind.db` or use the buttons in
+  the tool registry.
+- Some tools are separate programs: `sudo apt-get install nmap tshark suricata lynis`. Install Checkov in its own virtual
+  environment and add it to `PATH`, because its dependencies conflict with other tools.
+
+More: [Tool status report](docs/TOOL_STATUS_REPORT.md), [Platform architecture](docs/PLATFORM_ARCHITECTURE.md),
+[Audit and roadmap](docs/AUDIT_AND_ROADMAP.md).
+
 ## Install
 
 ```powershell
@@ -24,6 +48,7 @@ libraries are optional extras; a scanner whose library is absent reports `NOT_IN
 | `infrastructure` | impacket, ldap3 |
 | `auth` | passlib, bcrypt, argon2-cffi, PyJWT, python-jose |
 | `binary` | pefile, lief, capstone, keystone-engine, ropper (Python < 3.14), pwntools, angr, frida, unicorn, construct, psutil |
+| `blue` | yara-python, yara-x, oletools, pySigma, volatility3, pip-audit, cryptography |
 | `reporting` | reportlab (PDF reports) |
 | `ai` | anthropic (the optional Claude planner provider) |
 | `all` | every extra above except `interface-inventory` |
@@ -36,7 +61,7 @@ python -m pip install "treatmind-security-engine[recon,web]"   # or ".[all,dev]"
 `requirements.txt` remains as a convenience equivalent of `.[all]`.
 
 **Supported platforms.** Python 3.10–3.13 is declared. 3.11, 3.12 and 3.13 on Linux were verified in Phase 26
-(clean wheel install, CLI smoke tests, full test suite on 3.13). Python 3.10 was not available for verification.
+(clean wheel install, CLI smoke tests, full test suite on 3.13). The full test suite now passes on 3.10, 3.11, 3.12 and 3.13.
 Process-isolated scanner timeouts need POSIX `fork`/`setsid`; on hosts without them, timeout enforcement is reported as
 unavailable and policy that requires enforcement denies execution. Windows was the historical development host but
 was not re-verified in Phase 26.
@@ -417,11 +442,10 @@ without executing tools. Use `python -m treatmind_security_engine.agent.dashboar
 live event replay. See [Phase 10 terminal dashboard](docs/PHASE10_TERMINAL_DASHBOARD.md).
 
 For the local web dashboards, run
-`python -m treatmind_security_engine.agent.web_dashboard --database <existing-local-runtime-database>`.
+`python -m treatmind_security_engine.agent.web_dashboard --database <local-runtime-database>`. The database is created when it does not exist.
 The server binds to loopback, requires the configured Bearer token, and also
-supports a browser login with short-lived server-side sessions. Open `/` for
-the existing server-rendered interface or `/app/` for the separate modern
-frontend application; both use the existing authenticated APIs. Cookie-based
+supports a browser login with short-lived server-side sessions. Open `/app/` for
+the main interface or `/` for the basic server-rendered pages. Cookie-based
 state-changing requests require same-origin CSRF validation. The standalone
 command retains its normal runtime controls and conservative default policy.
 See [Web dashboards](docs/PHASE11_WEB_DASHBOARD.md) and
