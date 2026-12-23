@@ -1,459 +1,151 @@
-"use strict";
+// Entry point: navigation, page lifecycle, the live connection, and the basic view for
+// dashboards that run without the platform service.
+import { append, badge, closeDrawer, empty, fill, get, h, icon, loading, panel, problem, sentence, setCsrfToken, table, targetType, tile, time } from "./core.js";
+import { connect, connection, onConnection, onEvent } from "./live.js";
+import { agentPage, healthPage, overview, teamPage } from "./pages-overview.js";
+import { settingsPage, toolPage, toolsPage } from "./pages-tools.js";
+import { assessmentPage, assessmentsPage, newAssessmentPage } from "./pages-assessments.js";
+import { evidencePage, findingsPage, reportsPage } from "./pages-results.js";
+import { eventLabel, eventsPage, eventText, livePage } from "./pages-events.js";
 
-const content = document.querySelector("#content");
-const alertBox = document.querySelector("#alert");
-const title = document.querySelector("#page-title");
-const csrfMeta = document.querySelector('meta[name="csrf-token"]');
-const state = { assessments: [], capabilities: null, eventsByAssessment: new Map() };
+const NAVIGATION = [
+  ["Monitor", [["overview", "Overview", "overview"], ["live", "Live operations", "live"], ["events", "Event logs", "events"], ["health", "System health", "health"]]],
+  ["Operate", [["assessments", "Assessments", "assessments"], ["red-team", "Red Team", "red"], ["blue-team", "Blue Team", "blue"], ["tools", "Tool registry", "tools"], ["agent", "AI agent", "agent"]]],
+  ["Results", [["findings", "Findings", "findings"], ["evidence", "Evidence", "evidence"], ["reports", "Reports", "reports"]]],
+  ["Configuration", [["settings", "Settings", "settings"]]]];
+const PAGES = { overview: ["Overview", overview], live: ["Live operations", livePage], events: ["Event logs", eventsPage], health: ["System health", healthPage], assessments: ["Assessments", assessmentsPage],
+  "red-team": ["Red Team", teamPage("red")], "blue-team": ["Blue Team", teamPage("blue")], tools: ["Tool registry", toolsPage], agent: ["AI agent", agentPage], findings: ["Findings", findingsPage], evidence: ["Evidence", evidencePage], reports: ["Reports", reportsPage], settings: ["Settings", settingsPage] };
 
-function element(tag, className, text) {
-  const item = document.createElement(tag);
-  if (className) item.className = className;
-  if (text !== undefined && text !== null) item.textContent = String(text);
-  return item;
+const content = document.querySelector("#content"), heading = document.querySelector("#page-title"), actions = document.querySelector("#page-actions");
+const sidebar = document.querySelector("#sidebar"), scrim = document.querySelector("#scrim"), menu = document.querySelector("#menu-button");
+let leave = [], session = null, firstPage = true;
+
+/** The permanent record of one assessment, in order. */
+function renderEventTimeline(events, truncated) {
+  return panel("Execution timeline", "The permanent record of this assessment. It is kept even after the live event log is cleaned up.",
+    events.length ? h("ol", { class: "event-timeline" }, events.map((event) => {
+      const level = event.severity || (event.event_type.endsWith(".failed") ? "ERROR" : "INFO"), text = eventText({ ...event, severity: level });
+      return h("li", { class: "event-card " + level }, h("div", {}, eventLabel(event.event_type), event.tool_id && [": ", h("strong", {}, event.tool_id)]),
+        h("div", { class: "event-details" }, time(event.timestamp), h("span", {}, "#" + event.sequence), text && h("span", {}, text),
+          event.event_type === "fallback.tool_selected" && h("span", {}, "Substitute: " + (event.payload.selected_tool_id || "not recorded"))));
+    })) : h("p", { class: "muted" }, "No events were recorded."), truncated && h("p", { class: "muted small" }, "Only the first 1,000 events are shown."));
+}
+async function loadTimeline(id) {
+  const events = [];
+  // Routine planner and tool checks are listed under "Planner decisions", so they are left out here.
+  for (let from = 0; events.length < 1000;) {
+    const batch = await get(`/api/assessments/${encodeURIComponent(id)}/events?limit=25&from=${from}`);
+    events.push(...batch);
+    if (batch.length < 25) return renderEventTimeline(events.filter((event) => !["agent.decision", "capability.unavailable", "capability.misconfigured", "tool.selected"].includes(event.event_type)), false);
+    from = batch[batch.length - 1].sequence + 1;
+  }
+  return renderEventTimeline(events, true);
 }
 
-async function api(path, options = {}) {
-  let response;
+/** What a page may use: its root, its query, the header, and live updates that end when it is left. */
+function pageContext(query) {
+  const root = h("div", { class: "stack" });
+  const register = (callback) => leave.push(callback);
+  return { root, query, onLeave: register, actions: (...items) => append(fill(actions), items), title: (text) => { heading.textContent = text; document.title = text + " · TreatMind"; },
+    onEvent: (callback) => register(onEvent(callback)),
+    /** Refresh at most once per interval while events arrive, and always once after the last one. */
+    live(callback, interval) {
+      let timer = null, wanted = [];
+      register(onEvent((event) => {
+        wanted.push(event);
+        timer ??= setTimeout(() => {
+          const batch = wanted;
+          wanted = [];
+          timer = null;
+          for (const item of batch) if (callback(item)) break;
+        }, interval);
+      }));
+      register(() => clearTimeout(timer));
+    } };
+}
+
+function route() {
+  const [path, search = ""] = location.hash.replace(/^#\/?/, "").split("?");
+  let parts;
+  try { parts = path.split("/").filter(Boolean).map(decodeURIComponent); } catch { parts = ["-"]; }
+  return { parts: parts.length ? parts : ["overview"], query: Object.fromEntries(new URLSearchParams(search)) };
+}
+
+async function show() {
+  leave.forEach((callback) => callback());
+  leave = [];
+  closeDrawer();
+  toggleMenu(false);
+  const { parts: [name, id], query } = route(), page = pageContext(query);
+  fill(actions);
+  document.querySelectorAll("#navigation a").forEach((link) => { if (link.dataset.page === name) link.setAttribute("aria-current", id ? "true" : "page"); else link.removeAttribute("aria-current"); });
+  const [title, render] = PAGES[name] || ["Page not found", null];
+  page.title(name === "assessments" && id === "new" ? "New assessment" : title);
+  fill(content, page.root);
+  scrollTo(0, 0);
+  if (!firstPage) heading.focus({ preventScroll: true });
+  firstPage = false;
   try {
-    response = await fetch(path, { cache: "no-store", credentials: "same-origin", ...options });
-  } catch (_) {
-    throw new Error("The local dashboard API could not be reached.");
-  }
-  if (response.status === 401) {
-    window.location.assign("/login");
-    throw new Error("Your dashboard session has expired. Please log in again.");
-  }
-  if (response.status === 403) throw new Error("The dashboard rejected this request's origin or CSRF protection.");
-  if (!response.ok) throw new Error(`Dashboard request failed (${response.status}).`);
-  return response;
+    if (!render) page.root.append(empty("Page not found", "", h("a", { href: "#/overview" }, "Go to the overview")));
+    else if (name === "tools" && id) await toolPage(page, id);
+    else if (name === "assessments" && id === "new") await newAssessmentPage(page);
+    else if (name === "assessments" && id) await assessmentPage(page, id, loadTimeline);
+    else await render(page);
+  } catch (error) { page.root.append(problem(error, show)); }
 }
 
-async function json(path) {
-  return (await api(path)).json();
+function toggleMenu(open) {
+  sidebar.classList.toggle("open", open);
+  scrim.hidden = !open;
+  menu.setAttribute("aria-expanded", String(open));
+  menu.setAttribute("aria-label", open ? "Close menu" : "Open menu");
+  if (open) document.querySelector("#navigation a").focus();
 }
 
-function clearContent() {
-  content.replaceChildren();
-  alertBox.hidden = true;
-  alertBox.textContent = "";
+/** Without the platform service only the original read-only data is available. */
+async function basicView() {
+  heading.textContent = "Overview";
+  document.querySelector("#live-status").hidden = true;
+  const root = fill(content, loading());
+  const [page, tools] = await Promise.all([get("/api/assessments?limit=40"), get("/api/capabilities").catch(() => null)]);
+  fill(root, h("div", { class: "notice" }, "This dashboard runs without the platform service, so only stored assessments and tool checks are shown."),
+    tools && h("div", { class: "tiles" }, tile("Registered tools", tools.overview.total), tile("Self-tested", tools.overview.available), tile("Not verified", tools.overview.unverified), tile("Need configuration", tools.overview.misconfigured), tile("Unavailable", tools.overview.unavailable)),
+    page.items.length ? table([{ label: "Assessment", value: (item) => h("a", { href: "/assessment/" + encodeURIComponent(item.assessment_id) }, item.assessment_id) }, { label: "State", value: (item) => badge(item.state) }, { label: "Target type", value: (item) => targetType(item.target_type) }, { label: "Updated", value: (item) => time(item.updated_at) }], page.items, "Assessments") : empty("No assessments yet", ""));
 }
 
-function showError(error) {
-  alertBox.textContent = error instanceof Error ? error.message : "Dashboard data could not be loaded.";
-  alertBox.hidden = false;
-}
-
-function heading(label, detail) {
-  const section = element("section", "section-heading");
-  const text = element("div");
-  text.append(element("h2", "", label));
-  if (detail) text.append(element("p", "", detail));
-  section.append(text);
-  return section;
-}
-
-function metric(label, value, foot) {
-  const card = element("article", "metric-card");
-  card.append(element("span", "metric-label", label));
-  card.append(element("strong", "metric-value", value));
-  card.append(element("span", "metric-foot", foot || "Persisted dashboard data"));
-  return card;
-}
-
-function statusBadge(value) {
-  const normalized = String(value || "UNKNOWN").toLowerCase().replaceAll(/[^a-z0-9_-]/g, "");
-  return element("span", `status ${normalized}`, value || "UNKNOWN");
-}
-
-function table(headers, rows, className = "") {
-  const wrap = element("div", `table-wrap ${className}`.trim());
-  const tableNode = element("table");
-  const thead = element("thead");
-  const headRow = element("tr");
-  headers.forEach((label) => headRow.append(element("th", "", label)));
-  thead.append(headRow);
-  const tbody = element("tbody");
-  rows.forEach((cells) => {
-    const row = element("tr");
-    cells.forEach((cell) => {
-      const td = element("td");
-      if (cell instanceof Node) td.append(cell);
-      else td.textContent = String(cell ?? "—");
-      row.append(td);
-    });
-    tbody.append(row);
+/** Every indicator of the live connection: the one in the header and any that a page contains. */
+function showConnection() {
+  document.querySelectorAll("#live-status, [data-live]").forEach((indicator) => {
+    if (indicator.dataset.state === connection.state) return;
+    indicator.dataset.state = connection.state;
+    indicator.textContent = { live: "Live", connecting: "Connecting", reconnecting: "Reconnecting", offline: "Offline" }[connection.state];
   });
-  tableNode.append(thead, tbody);
-  wrap.append(tableNode);
-  return wrap;
 }
+new MutationObserver(showConnection).observe(content, { childList: true, subtree: true });
 
-function empty(titleText, detail) {
-  const box = element("section", "empty-state");
-  box.append(element("strong", "", titleText), element("span", "", detail));
-  return box;
-}
-
-function eventsFor(assessmentId) {
-  if (!state.eventsByAssessment.has(assessmentId)) {
-    state.eventsByAssessment.set(assessmentId, json(`/api/assessments/${encodeURIComponent(assessmentId)}/events?from=0&limit=25`));
-  }
-  return state.eventsByAssessment.get(assessmentId);
-}
-
-function summarizeEvents(events) {
-  const severity = new Map();
-  let risk = null;
-  for (const event of events) {
-    if (event.event_type === "finding.created") {
-      const name = String(event.payload?.severity || "UNKNOWN").toUpperCase();
-      severity.set(name, (severity.get(name) || 0) + 1);
-    }
-    if (event.event_type === "risk.updated") {
-      risk = { level: String(event.payload?.risk_level || "UNKNOWN"), score: Number(event.payload?.risk_score) };
-    }
-  }
-  return { severity, risk };
-}
-
-async function loadBase() {
-  const [assessmentPage, capabilityPayload] = await Promise.all([
-    json("/api/assessments?limit=40"),
-    json("/api/capabilities")
-  ]);
-  state.assessments = Array.isArray(assessmentPage.items) ? assessmentPage.items : [];
-  state.capabilities = capabilityPayload;
-  state.eventsByAssessment.clear();
-  await Promise.all(state.assessments.slice(0, 10).map((item) => eventsFor(item.assessment_id).catch(() => [])));
-}
-
-function assessmentSummaries() {
-  return state.assessments.map((assessment) => ({
-    assessment,
-    summary: summarizeEvents(state.eventsByAssessment.get(assessment.assessment_id) || [])
-  }));
-}
-
-function renderOverview() {
-  const overview = state.capabilities?.overview || {};
-  const cards = element("section", "grid metrics");
-  cards.append(
-    metric("Registered tools", overview.total ?? "—", "Registry definitions"),
-    metric("Available", overview.available ?? "—", "Offline-verified capabilities"),
-    metric("Unverified", overview.unverified ?? "—", "Prerequisites present; not verified"),
-    metric("Misconfigured", overview.misconfigured ?? "—", "Configuration needs attention"),
-    metric("Unavailable", overview.unavailable ?? "—", "Prerequisite or status unavailable"),
-    metric("Unknown", overview.unknown ?? "—", "Inspection status unknown")
-  );
-  content.append(cards, heading("Recent assessments", "Latest records and persisted event summaries."));
-  if (!state.assessments.length) {
-    content.append(empty("No assessments stored", "No assessment results are available yet. This view does not start an assessment."));
-  } else {
-    const rows = assessmentSummaries().slice(0, 8).map(({ assessment, summary }) => {
-      const link = element("a", "", assessment.assessment_id);
-      link.href = `#/assessment/${encodeURIComponent(assessment.assessment_id)}`;
-      return [link, statusBadge(assessment.state), `${assessment.target_type}: ${assessment.target_id}`,
-        summary.risk ? `${summary.risk.level} · ${Number.isFinite(summary.risk.score) ? summary.risk.score : "—"}` : "Not recorded"];
-    });
-    content.append(table(["Assessment", "State", "Target", "Latest risk event"], rows));
-  }
-  const lower = element("section", "grid two-column");
-  const findingsPanel = element("article", "panel");
-  findingsPanel.append(element("h2", "", "Finding events by severity"));
-  const findingCounts = new Map();
-  for (const { summary } of assessmentSummaries()) {
-    for (const [severity, count] of summary.severity) findingCounts.set(severity, (findingCounts.get(severity) || 0) + count);
-  }
-  if (!findingCounts.size) findingsPanel.append(element("p", "muted", "No finding.created events were recorded in the displayed event pages."));
-  else findingsPanel.append(table(["Severity", "Event count"], [...findingCounts.entries()].sort((a, b) => a[0].localeCompare(b[0]))));
-  const riskPanel = element("article", "panel");
-  riskPanel.append(element("h2", "", "Recorded risk levels"));
-  const riskCounts = new Map();
-  for (const { summary } of assessmentSummaries()) {
-    if (summary.risk) riskCounts.set(summary.risk.level, (riskCounts.get(summary.risk.level) || 0) + 1);
-  }
-  if (!riskCounts.size) riskPanel.append(element("p", "muted", "No risk.updated events were recorded in the displayed event pages."));
-  else {
-    const total = [...riskCounts.values()].reduce((sum, value) => sum + value, 0);
-    const list = element("div", "risk-list");
-    for (const [level, count] of [...riskCounts.entries()].sort((a, b) => a[0].localeCompare(b[0]))) {
-      const row = element("div", "risk-row");
-      row.append(element("span", "", level));
-      const track = element("div", "bar-track");
-      const fill = element("div", "bar-fill");
-      fill.style.width = `${Math.max(0, Math.min(100, (count / total) * 100))}%`;
-      track.append(fill);
-      row.append(track, element("span", "risk-count", count));
-      list.append(row);
-    }
-    riskPanel.append(list);
-  }
-  lower.append(findingsPanel, riskPanel);
-  content.append(lower);
-}
-
-function renderAssessments() {
-  content.append(heading("Assessment history", "Persisted records. Findings are summarized only when matching events exist."));
-  if (!state.assessments.length) {
-    content.append(empty("No assessments stored", "Assessment records will appear here after an authorized runtime assessment."));
-    return;
-  }
-  const rows = assessmentSummaries().map(({ assessment, summary }) => {
-    const link = element("a", "", assessment.assessment_id);
-    link.href = `#/assessment/${encodeURIComponent(assessment.assessment_id)}`;
-    const severityText = [...summary.severity.entries()].map(([name, count]) => `${name}: ${count}`).join(" · ") || "Not recorded";
-    return [link, statusBadge(assessment.state), `${assessment.target_type}: ${assessment.target_id}`,
-      severityText, summary.risk ? `${summary.risk.level} (${Number.isFinite(summary.risk.score) ? summary.risk.score : "—"})` : "Not recorded",
-      assessment.updated_at];
+async function start() {
+  try { session = await get("/api/v1/session"); } catch (error) { fill(content, problem(error, start)); return; }
+  setCsrfToken(session.csrf_token);
+  if (!session.platform) { await basicView().catch((error) => fill(content, problem(error, start))); return; }
+  append(document.querySelector("#navigation"), NAVIGATION.map(([title, links]) => [h("h2", {}, title), links.map(([name, label, glyph]) => h("a", { href: "#/" + name, "data-page": name }, icon(glyph), label))]));
+  onConnection((state) => {
+    showConnection();
+    const stale = document.querySelector("#stale");
+    stale.hidden = !["reconnecting", "offline"].includes(state.state);
+    stale.textContent = "Live updates are interrupted. " + (state.lastMessage ? `The page may be out of date since ${state.lastMessage.toLocaleTimeString()}. ` : "") + "Reconnecting automatically.";
   });
-  content.append(table(["Assessment", "Status", "Target", "Finding events", "Risk event", "Updated"], rows));
+  addEventListener("hashchange", show);
+  connect();
+  await show();
 }
 
-function tags(values) {
-  const group = element("div", "tag-list");
-  if (!Array.isArray(values) || !values.length) return element("span", "muted", "None reported");
-  values.forEach((value) => group.append(element("span", "tag", value)));
-  return group;
-}
-
-function renderCapabilities() {
-  const records = state.capabilities?.items || [];
-  content.append(heading("Registered capabilities", "Availability and readiness reported by the existing capability inspector."));
-  if (!records.length) {
-    content.append(empty("No capabilities returned", "The backend did not return registered capability records."));
-    return;
-  }
-  const list = element("section", "capability-list");
-  for (const item of records) {
-    const card = element("article", "capability-card");
-    const identity = element("div");
-    identity.append(element("strong", "", item.display_name || item.tool_id), element("small", "", item.tool_id));
-    const status = element("div");
-    status.append(statusBadge(item.status), element("small", "", `${item.operational_readiness || "Unknown"} · ${item.verification || "Unknown"}`));
-    const requirements = element("div");
-    requirements.append(element("strong", "", "Prerequisites"), tags([...(item.missing_dependencies || []), ...(item.missing_executables || []), ...(item.missing_configuration || [])]));
-    const details = element("div");
-    details.append(element("strong", "", "Targets / operations"), tags([...(item.supported_target_types || []), ...(item.supported_operations || [])]));
-    const access = element("div");
-    access.append(element("strong", "", "Access requirements"),
-      element("small", "", `${item.auth_items_required || 0} authentication items required; ${item.auth_items_missing || 0} missing`),
-      element("small", "", `Permission status: ${item.permission_status || "Unknown"}`));
-    card.append(identity, status, requirements, details, access);
-    list.append(card);
-  }
-  content.append(list);
-}
-
-function renderSettings() {
-  const settings = state.capabilities?.fallback_settings;
-  content.append(heading("Planner settings", "Only non-secret settings exposed by the current backend API."));
-  if (!settings) {
-    content.append(empty("Settings unavailable", "The capabilities API did not return planner settings."));
-    return;
-  }
-  const grid = element("section", "grid settings-grid");
-  const panel = element("article", "panel");
-  panel.append(element("h2", "", "Planning configuration"));
-  const values = [
-    ["Provider", settings.provider || "none"],
-    ["Provider configured", settings.provider_configured ? "Yes" : "No"],
-    ["Model", settings.provider_model || "Not configured"],
-    ["Provider fallback", settings.provider_fallback_enabled === true ? "Enabled" : settings.provider_fallback_enabled === false ? "Disabled" : "Not applicable"],
-    ["Tool fallback", settings.tool_fallback_enabled ? "Enabled" : "Disabled"]
-  ];
-  for (const [labelText, value] of values) {
-    const row = element("div", "setting");
-    row.append(element("span", "", labelText), element("strong", "", value));
-    panel.append(row);
-  }
-  grid.append(panel, element("article", "panel", "Secrets and authentication tokens are intentionally not displayed."));
-  content.append(grid);
-}
-
-const EVENT_LABELS = {
-  "assessment.created": "Assessment created", "assessment.validating": "Target validation",
-  "assessment.planning": "Agent planning", "assessment.ready": "Assessment ready",
-  "assessment.started": "Execution started", "assessment.completed": "Assessment completed",
-  "assessment.failed": "Assessment failed", "assessment.cancel_requested": "Cancellation requested",
-  "assessment.cancelling": "Cancellation in progress", "assessment.cancelled": "Assessment cancelled",
-  "assessment.interrupted": "Assessment interrupted", "target.validated": "Target validated",
-  "dependencies.checked": "Dependencies checked", "plan.created": "Execution plan created",
-  "agent.decision": "Agent decision", "agent.planner_unavailable": "AI planner unavailable",
-  "policy.allowed": "Policy allowed", "policy.blocked": "Policy blocked",
-  "tool.selected": "Tool selected", "tool.started": "Tool started",
-  "tool.output": "Tool output recorded", "tool.progress": "Tool progress",
-  "tool.completed": "Tool completed", "tool.failed": "Tool failed",
-  "tool.interrupted": "Tool interrupted", "evidence.collected": "Evidence collected",
-  "finding.created": "Finding created", "risk.updated": "Risk updated",
-  "report.generated": "Report generated", "plan.source": "Planning source",
-  "capability.inspected": "Capability inspection", "capability.unavailable": "Capability unavailable",
-  "capability.misconfigured": "Capability misconfigured", "fallback.tool_selected": "Fallback tool selected",
-  "fallback.tool_rejected": "Fallback tool rejected", "coverage.reported": "Coverage reported",
-  "coverage.reduced": "Coverage reduced"
-};
-
-const EVENT_FIELDS = [
-  "status", "reason_code", "operation_id", "planning_source", "provider_assisted",
-  "fallback_used", "fallback_reason_code", "phase", "duration_seconds", "finding_count",
-  "risk_level", "risk_score", "target_type", "scope_count", "not_covered_count",
-  "partially_covered_count", "automatic_retry", "outcome_certainty", "recovery",
-  "format", "tool_id", "selected"
-];
-
-function eventSummary(event) {
-  const payload = event.payload || {};
-  const descriptions = {
-    "agent.decision": payload.selected === false ? "The planner did not select this tool." : "The planner evaluated this tool for the assessment.",
-    "tool.started": "The selected tool began execution.",
-    "tool.completed": "The tool finished successfully.",
-    "tool.failed": "The tool did not complete successfully.",
-    "tool.interrupted": "Execution stopped before an outcome was recorded.",
-    "finding.created": `A ${String(payload.severity || "unknown").toLowerCase()} severity finding was recorded.`,
-    "risk.updated": `Risk level: ${payload.risk_level || "unknown"}.`,
-    "plan.source": `Planning used ${payload.planning_source || "an unspecified source"}.`,
-    "capability.unavailable": "A required capability was reported unavailable.",
-    "capability.misconfigured": "A capability needs configuration before it can be used.",
-    "fallback.tool_selected": "An alternative tool was selected by the fallback policy.",
-    "fallback.tool_rejected": "A proposed alternative tool was rejected.",
-    "coverage.reduced": "The planned assessment cannot cover every requested area.",
-    "assessment.interrupted": "The process stopped while the assessment was active."
-  };
-  return descriptions[event.event_type] || "A persisted assessment event was recorded.";
-}
-
-function eventDetails(event) {
-  const payload = event.payload || {};
-  const details = element("div", "event-details");
-  for (const key of EVENT_FIELDS) {
-    const value = payload[key];
-    if (value === undefined || value === null || typeof value === "object") continue;
-    if (typeof value === "string" && !value.trim()) continue;
-    const label = key.replaceAll("_", " ");
-    details.append(element("span", "event-detail", `${label}: ${String(value)}`));
-  }
-  return details;
-}
-
-function renderEventTimeline(events) {
-  if (!events.length) return empty("No events", "No persisted events were returned for this assessment.");
-  const timeline = element("ol", "event-timeline");
-  for (const event of events) {
-    const item = element("li", `event-card ${String(event.severity || "info").toLowerCase()}`);
-    const top = element("div", "event-card-top");
-    const identity = element("div", "event-identity");
-    identity.append(element("strong", "event-title", EVENT_LABELS[event.event_type] || String(event.event_type || "Unknown event")));
-    identity.append(element("span", "event-type", event.event_type || "unknown"));
-    top.append(identity, statusBadge(event.severity || "INFO"));
-    const meta = element("div", "event-meta", `#${event.sequence} · ${event.timestamp || "Timestamp unavailable"}${event.tool_id ? ` · ${event.tool_id}` : ""}`);
-    item.append(top, meta, element("p", "event-description", eventSummary(event)));
-    const details = eventDetails(event);
-    if (details.childElementCount) item.append(details);
-    timeline.append(item);
-  }
-  return timeline;
-}
-
-async function renderAssessment(assessmentId) {
-  const assessment = state.assessments.find((item) => item.assessment_id === assessmentId);
-  if (!assessment) throw new Error("Assessment not found in the loaded records.");
-  title.textContent = assessment.assessment_id;
-  const [events, evidence, planning, coverage] = await Promise.all([
-    json(`/api/assessments/${encodeURIComponent(assessmentId)}/events?from=0&limit=25`),
-    json(`/api/assessments/${encodeURIComponent(assessmentId)}/evidence`),
-    json(`/api/assessments/${encodeURIComponent(assessmentId)}/planning`),
-    json(`/api/assessments/${encodeURIComponent(assessmentId)}/coverage`)
-  ]);
-  const summary = summarizeEvents(events);
-  const facts = element("section", "grid metrics");
-  facts.append(metric("State", assessment.state, "Persisted lifecycle state"),
-    metric("Finding events", [...summary.severity.values()].reduce((a, b) => a + b, 0), "From displayed persisted events"),
-    metric("Risk level", summary.risk?.level || "Not recorded", "From risk.updated event"),
-    metric("Evidence references", evidence.length, "Persisted references"));
-  content.append(facts, heading("Assessment context", `${assessment.target_type}: ${assessment.target_id}`));
-  const context = element("section", "grid two-column");
-  const planPanel = element("article", "panel");
-  planPanel.append(element("h2", "", "Plan"), element("p", "muted", planning.plan?.planning_mode || "No persisted plan details"));
-  if (planning.plan?.steps?.length) planPanel.append(table(["Step", "Tool", "Operation"], planning.plan.steps.map((step) => [step.step_id, step.tool_id, step.operation_id])));
-  const coveragePanel = element("article", "panel");
-  coveragePanel.append(element("h2", "", "Coverage"), element("pre", "muted", JSON.stringify(coverage, null, 2)));
-  context.append(planPanel, coveragePanel);
-  content.append(context, heading("Execution timeline", "Persisted events in sequence order. Event details show approved summary fields only."));
-  content.append(renderEventTimeline(events));
-  if (events.length === 25) {
-    content.append(element("p", "event-limit-note", "Showing the first 25 events. Older or later events may require event pagination."));
-  }
-  content.append(heading("Evidence references", "References only; evidence payloads are not exposed here."));
-  if (!evidence.length) content.append(empty("No evidence references", "No evidence records are associated with this assessment."));
-  else content.append(table(["Evidence", "Tool", "SHA-256", "Bytes"], evidence.map((item) => [item.evidence_id, item.tool_id, item.sha256, item.byte_size])));
-  const reportFormats = [...new Set(events
-    .filter((event) => event.event_type === "report.generated")
-    .map((event) => event.payload?.format)
-    .filter((format) => ["json", "html", "csv", "pdf"].includes(format)))];
-  if (reportFormats.length) {
-    const reports = element("section", "panel");
-    reportFormats.forEach((format) => {
-      const download = element("a", "button", `Download ${format.toUpperCase()} report`);
-      download.href = `/api/assessments/${encodeURIComponent(assessmentId)}/report?format=${encodeURIComponent(format)}`;
-      reports.append(download);
-    });
-    content.append(heading("Reports", "Existing persisted report artifacts."), reports);
-  }
-}
-
-async function render() {
-  clearContent();
-  const route = (window.location.hash || "#/overview").slice(2).split("/").filter(Boolean);
-  const view = route[0] || "overview";
-  const titles = { overview: "Overview", assessments: "Assessments", capabilities: "Capabilities", settings: "Settings", assessment: "Assessment" };
-  title.textContent = titles[view] || "Overview";
-  document.querySelectorAll(".navigation a[data-view]").forEach((link) => link.classList.toggle("active", link.dataset.view === view));
-  content.append(element("section", "loading-panel", "Loading persisted dashboard data…"));
-  try {
-    await loadBase();
-    content.replaceChildren();
-    if (view === "assessments") renderAssessments();
-    else if (view === "capabilities") renderCapabilities();
-    else if (view === "settings") renderSettings();
-    else if (view === "assessment" && route[1]) await renderAssessment(decodeURIComponent(route[1]));
-    else renderOverview();
-  } catch (error) {
-    content.replaceChildren();
-    showError(error);
-  }
-}
-
-async function initialize() {
-  try {
-    const session = await json("/api/session");
-    if (session.csrf_token && csrfMeta) csrfMeta.content = session.csrf_token;
-  } catch (error) {
-    showError(error);
-    return;
-  }
-  await render();
-}
-
-document.querySelectorAll(".navigation a[data-view]").forEach((link) => {
-  link.addEventListener("click", () => {
-    if (window.location.hash === link.hash) render();
-  });
+menu.addEventListener("click", () => toggleMenu(!sidebar.classList.contains("open")));
+scrim.addEventListener("click", () => { toggleMenu(false); menu.focus(); });
+addEventListener("keydown", (event) => { if (event.key === "Escape" && sidebar.classList.contains("open")) { toggleMenu(false); menu.focus(); } });
+document.querySelector("#logout-button").addEventListener("click", () => {
+  if (!session?.csrf_token) { location.assign("/login"); return; }
+  const form = h("form", { method: "post", action: "/logout" }, h("input", { type: "hidden", name: "csrf_token", value: session.csrf_token }));
+  document.body.append(form);
+  form.submit();
 });
-window.addEventListener("hashchange", render);
-document.querySelector("#logout-button").addEventListener("click", async () => {
-  try {
-    const csrf = csrfMeta?.content || "";
-    const body = new URLSearchParams({ csrf_token: csrf });
-    const response = await fetch("/logout", {
-      method: "POST", credentials: "same-origin", cache: "no-store",
-      headers: { "Content-Type": "application/x-www-form-urlencoded" }, body
-    });
-    if (response.status === 401) window.location.assign("/login");
-    else if (response.ok) window.location.assign("/login");
-    else showError(new Error(`Logout failed (${response.status}).`));
-  } catch (error) {
-    showError(error);
-  }
-});
-
-initialize();
+start();

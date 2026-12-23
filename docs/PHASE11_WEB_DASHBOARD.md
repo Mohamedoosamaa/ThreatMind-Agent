@@ -1,5 +1,9 @@
 # TreatMind Web Dashboards
 
+> **Update:** `/app/` has been rebuilt on the `/api/v1` interface. It can start and cancel assessments, run controlled tool tests
+> and follow all platform events live. [Platform architecture](PLATFORM_ARCHITECTURE.md) describes the current design. Where the
+> text below says that the frontend only reads data, it describes the earlier version. The security notes still apply.
+
 The loopback Python server provides two same-origin interfaces:
 
 - **Existing server-rendered dashboard:** `/`, `/capabilities`, and

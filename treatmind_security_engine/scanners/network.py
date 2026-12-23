@@ -42,6 +42,8 @@ class NmapScanner(NetworkScanner):
     profiles = {
         "discovery": "-sn -T2",
         "safe": "-sT -sV -T2 --top-ports 100",
+        # Without version detection, which sends requests of its own to open ports.
+        "connect": "-sT -T2 --top-ports 100",
         # Explicit opt-in to all TCP ports, with connect/version detection and
         # conservative timing. No NSE scripts, UDP scan, or evasion options.
         "full_safe": "-sT -sV -T2 -p-",
@@ -124,6 +126,7 @@ class NmapScanner(NetworkScanner):
         defaults = {
             "discovery": (min(1800, 60 + additional_hosts), 30),
             "safe": (min(1800, 120 + additional_hosts * 3), 120),
+            "connect": (min(1800, 120 + additional_hosts * 3), 120),
             "full_safe": (min(1800, 900 + min(additional_hosts, 75) * 12), 600),
         }
         if self.profile == "custom":
@@ -144,7 +147,7 @@ class NmapScanner(NetworkScanner):
 
     def scan_configuration(self):
         if self.profile not in self.profiles:
-            raise ValueError("profile must be 'discovery', 'safe', 'full_safe', or 'custom'")
+            raise ValueError("profile must be 'discovery', 'safe', 'connect', 'full_safe', or 'custom'")
         if self.profile == "custom":
             ports = self.normalize_ports(self.ports)
             arguments = f"{self.profiles[self.profile]} -p {ports}"
@@ -153,7 +156,7 @@ class NmapScanner(NetworkScanner):
             if self.ports not in (None, ""):
                 raise ValueError("--ports can only be used with --nmap-profile custom")
             arguments = self.profiles[self.profile]
-            selection = {"discovery": "host discovery only", "safe": "top 100 TCP ports", "full_safe": "TCP ports 1-65535"}[self.profile]
+            selection = {"discovery": "host discovery only", "safe": "top 100 TCP ports", "connect": "top 100 TCP ports", "full_safe": "TCP ports 1-65535"}[self.profile]
         process_timeout, host_timeout = self._timeouts()
         return {"profile": self.profile, "port_selection": selection, "arguments": arguments,
                 "target_host_count": min(ipaddress.ip_network(self.target.identifier, strict=False).num_addresses,
@@ -185,7 +188,8 @@ class NmapScanner(NetworkScanner):
             import nmap
             scanner = nmap.PortScanner()
             config = self.scan_configuration()
-            args = f"{config['arguments']} --host-timeout {config['host_timeout_seconds']}s"
+            # -n: no name lookups of the scanned addresses.
+            args = f"-n {config['arguments']} --host-timeout {config['host_timeout_seconds']}s"
             try:
                 scan_result = scanner.scan(hosts=self.target.identifier, arguments=args,
                                            timeout=config["process_timeout_seconds"])
@@ -392,6 +396,32 @@ class ScapyScanner(NetworkScanner):
         return findings
 
 
+def _keep_buffered_summaries(capture):
+    """Work around PyShark 0.6 losing packets in summary mode.
+
+    Its parser re-reads the summary header on every call and discards the data it
+    had already buffered, so most packets silently disappear. Read the header once
+    and hand the remaining buffer to the shared parser.
+    """
+    create = getattr(capture, "_setup_tshark_output_parser", None)
+    if not callable(create):
+        return
+
+    def corrected():
+        parser = create()
+        read_packets = getattr(super(type(parser), parser), "get_packets_from_stream", None)
+        if not hasattr(parser, "_psml_structure") or read_packets is None:
+            return parser
+
+        async def get_packets_from_stream(stream, existing_data, got_first_packet=True):
+            if parser._psml_structure is None:
+                existing_data = await parser._get_psml_struct(stream)
+            return await read_packets(stream, existing_data, got_first_packet=got_first_packet)
+        parser.get_packets_from_stream = get_packets_from_stream
+        return parser
+    capture._setup_tshark_output_parser = corrected
+
+
 class PySharkScanner(NetworkScanner):
     name = "pyshark"
     supported_target_types = {"pcap"}
@@ -407,15 +437,16 @@ class PySharkScanner(NetworkScanner):
             self.validate_target(self.target)
             import pyshark
             capture = pyshark.FileCapture(self.target.identifier, keep_packets=False, only_summaries=True)
+            _keep_buffered_summaries(capture)
             protocols, conversations, samples, count = Counter(), Counter(), [], 0
             try:
                 for packet in capture:
                     count += 1
-                    names = str(getattr(packet, "highest_layer", "UNKNOWN")).upper()
+                    names = str(getattr(packet, "highest_layer", None) or getattr(packet, "protocol", None) or "UNKNOWN").upper()
                     protocols[names] += 1
                     src, dst = getattr(packet, "source", None), getattr(packet, "destination", None)
                     if src and dst: conversations[f"{src} -> {dst}"] += 1
-                    if len(samples) < 30: samples.append({"number": getattr(packet, "number", None), "protocol": names, "length": getattr(packet, "length", None), "source": src, "destination": dst})
+                    if len(samples) < 30: samples.append({"number": getattr(packet, "number", None) or getattr(packet, "no", None), "protocol": names, "length": getattr(packet, "length", None), "source": src, "destination": dst})
             finally: capture.close()
             return self._complete({"packet_count": count, "protocol_counts": dict(protocols), "top_conversations": conversations.most_common(20), "packet_metadata": samples})
         except Exception as exc:
@@ -438,7 +469,8 @@ class DpktScanner(NetworkScanner):
             protocols, sources, destinations, ports, samples = Counter(), Counter(), Counter(), Counter(), []
             count = malformed = 0
             with open(self.target.identifier, "rb") as stream:
-                reader = dpkt.pcap.Reader(stream)
+                # Capture targets may be classic PCAP or PCAPNG.
+                reader = getattr(dpkt.pcap, "UniversalReader", dpkt.pcap.Reader)(stream)
                 for timestamp, buffer in reader:
                     count += 1
                     try:

@@ -6,6 +6,7 @@ import types
 
 import pytest
 
+from _authorization import SharedCalls
 from treatmind_security_engine.core import ExecutionStatus, PluginManager, SecurityOrchestrator
 from treatmind_security_engine.scanners.infrastructure import DockerScanner, ImpacketScanner, LDAPScanner, register_infrastructure_plugins
 from treatmind_security_engine.targets import DockerTarget, NetworkTarget, WindowsTarget
@@ -111,10 +112,10 @@ def test_ldap_configured_connection_failure_remains_failed(monkeypatch):
     assert "ConnectionError" in result.message
 
 
-def test_impacket_explicit_authorization_and_scope_are_both_required(monkeypatch):
+def test_impacket_explicit_authorization_and_scope_are_both_required(monkeypatch,tmp_path):
     pytest.importorskip("impacket")
     constants=__import__("impacket.smbconnection",fromlist=["SMBConnection"])
-    calls=[]
+    calls=SharedCalls(tmp_path/"calls")
     class FakeSMB:
         def __init__(self,*_args,**_kwargs):calls.append("connected")
         def getDialect(self):return constants.SMB2_DIALECT_21
@@ -142,11 +143,11 @@ def test_impacket_explicit_authorization_and_scope_are_both_required(monkeypatch
     assert calls==["connected"]
 
 
-def test_cli_enable_smb_runs_only_for_scoped_target(monkeypatch,capsys):
+def test_cli_enable_smb_runs_only_for_scoped_target(monkeypatch,capsys,tmp_path):
     pytest.importorskip("impacket")
     from treatmind_security_engine import cli
     constants=__import__("impacket.smbconnection",fromlist=["SMBConnection"])
-    calls=[]
+    calls=SharedCalls(tmp_path/"calls")
     class FakeSMB:
         def __init__(self,*_args,**_kwargs):calls.append("connected")
         def getDialect(self):return constants.SMB2_DIALECT_21
@@ -209,3 +210,18 @@ def test_infrastructure_scope_rejected_before_network_operation():
     scanner=ImpacketScanner();scanner.initialize(NetworkTarget("192.0.2.10","network",["198.51.100.0/24"]))
     result=scanner.run_scan()
     assert result.status is ExecutionStatus.FAILED and "scope" in result.message.lower()
+
+
+def test_ldap_reachability_check_works_with_the_real_library(monkeypatch):
+    """ldap3 returns None from a successful open(); the check once took that for a failure."""
+    pytest.importorskip("ldap3")
+    import socket
+    listener=socket.create_server(("127.0.0.1",0))
+    monkeypatch.setenv("TREATMIND_LDAP_URL",f"ldap://127.0.0.1:{listener.getsockname()[1]}")
+    for name in ("TREATMIND_LDAP_USERNAME","TREATMIND_LDAP_PASSWORD","TREATMIND_LDAP_ALLOW_ANONYMOUS"):monkeypatch.delenv(name,raising=False)
+    try:
+        scanner=LDAPScanner();scanner.initialize(NetworkTarget("127.0.0.1","network",["127.0.0.1"]))
+        assert scanner.run_scan().status is ExecutionStatus.COMPLETED
+    finally:listener.close()
+    scanner=LDAPScanner(timeout=1);scanner.initialize(NetworkTarget("127.0.0.1","network",["127.0.0.1"]))
+    assert scanner.run_scan().status is ExecutionStatus.FAILED

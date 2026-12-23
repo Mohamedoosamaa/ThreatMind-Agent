@@ -1,5 +1,81 @@
 # Changelog
 
+## Rules, approvals, audit and installer
+
+Built from `docs/DEPENDENCY_MANAGEMENT_PLAN.md`, revision 4.3.
+
+### Breaking changes
+
+- **`treatmind-recon` no longer runs everything at once.** Operations that need an approval, consent or an acknowledged request are left out unless you
+  answer in the terminal or name them with `--approve`, `--consent` or `--acknowledge-request-risk`. The exit code then reports incomplete coverage. Before,
+  the command had no policy at all.
+- **`SecurityEngine` and `SecurityOrchestrator` apply the same rules.** Pass `authorization=` and `audit=`. A scanner of your own needs the class attribute
+  `declared_behavior`; without it, it is refused.
+- **A scope entry without a port covers only the port of the entered address.**
+- **Web tools follow no redirects** and Playwright runs no page code unless you ask for it and approve it.
+- `treatmind-verify` skips tests that need an answer and says how to allow them.
+- `mitmproxy` is no longer part of the extras on Python 3.10 and 3.11, where it made `.[all]` impossible to install.
+
+### Added
+
+- One set of rules for the dashboard, command line, library and controlled tests, with three controls that test themselves: kernel limit, library gate, browser gate.
+- A preview before each assessment in the dashboard: what runs, what asks, every planned request, who receives what.
+- `treatmind-audit`, `create_runtime()`, `Authorization`, `AuditLog`, `DeclaredBehavior`.
+- `tools/install_dependencies.py`, `tools/setup_kali.sh`, `tools/setup_windows.ps1`, groups for both teams, and lock files with hashes for Python 3.13.
+- A list of where each credential may go. A request with a credential anywhere else is stopped.
+- `scripts/measure_operations.py` and `docs/OPERATION_BEHAVIOR.md`.
+
+### Changed
+
+- A controlled run stays valid within a kernel series and a release of the operating system. The exact build is recorded.
+- A tool without its browser or without the Docker service is no longer shown as ready.
+
+### Fixed
+
+- Reading the version of Checkov contacted `pypi.org`.
+- `requests` and `httpx` sent back cookies that a page had set.
+- A failed audit write was ignored, and the tool ran anyway.
+- SovereignEG received the headers with OpenAI account identifiers.
+- Lynis refreshed package lists and `pwntools` asked for updates.
+
+## Platform work: brief phases 0 to 8 and 15
+
+Phases 9 to 14 of the brief were not received; see `docs/REQUIREMENTS_STATUS.md`. Details: `docs/AUDIT_AND_ROADMAP.md`, `docs/PLATFORM_ARCHITECTURE.md`, `docs/TOOL_STATUS_REPORT.md`.
+
+### Added
+
+- 23 Blue Team tools and the `blue` dependency group. The platform catalog now holds 62 unique tools.
+- `treatmind-verify`: runs real tools on sample data and records whether each one works on this machine.
+- Central event log with filtering, correlation and retention, and the live stream `/api/v1/events/stream`.
+- `/api/v1` interface and a rebuilt dashboard at `/app/`.
+- Dashboard options `--evidence-directory`, `--enable-operation`, `--allow-external-verification`,
+  `--event-retention-days` and `--maximum-events`.
+- System health with required and optional parts. An AI provider that is not set up does not lower the status and is named.
+- Events for the start of the database, engine and agent, for tool discovery, and for accepted requests.
+- Browser tests for the dashboard.
+- Optional collection of cleaned tool output as evidence. The dashboard turns it on.
+
+### Changed
+
+- A tool that does not support a target now gives `tool.skipped` instead of failing the assessment. If every tool declines,
+  the assessment still fails.
+- `--enable-nmap` now adds Nmap to the allowed operations instead of replacing them.
+- After sign-in the dashboard opens `/app/`. The basic pages stay at `/`.
+- The dashboard stops cleanly on SIGTERM.
+
+### Fixed
+
+- Dashboard requests without a query string were rejected on Python 3.10.
+- **Scope:** the Selenium check could reach hosts outside the authorized scope when the system had a proxy configured, and the
+  Playwright check followed a redirect to such a host before it stopped. Both browsers now connect directly and cannot
+  reach any host outside the scope. A target that is reachable only through a proxy no longer works with these two checks.
+- The Selenium check no longer looks for driver downloads or sends usage statistics.
+- The test suite could start a real Nmap scan of a documentation address range when Nmap was installed. The network guard now
+  refuses this.
+- The LDAP check without credentials always reported a failure.
+- angr and unicorn deadlines, Frida process lookup, PyShark packet loss, a WAFW00F result without a match, and PCAPNG files
+  in dpkt.
+
 ## Phase 26 — remediation (2026-12-20)
 
 Remediates the Phase 26 audit findings. Details and evidence: `docs/PHASE26_REMEDIATION_REPORT.md`.

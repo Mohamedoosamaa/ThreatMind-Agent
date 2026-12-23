@@ -17,6 +17,7 @@ _EXPORTS = {
     "default_workflow_catalog": ".workflows",
     "AssessmentHistoryCursor": ".runtime", "AssessmentPage": ".runtime",
     "RuntimeDashboardController": ".dashboard_control",
+    "create_runtime": ".runtime",
 }
 
 __all__ = list(_EXPORTS)

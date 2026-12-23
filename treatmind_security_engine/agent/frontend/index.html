@@ -4,40 +4,39 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#07111f">
-  <meta name="csrf-token" content="">
   <title>TreatMind Security Operations</title>
+  <link rel="icon" href="/app/icon.svg" type="image/svg+xml">
   <link rel="stylesheet" href="/app/styles.css">
-  <script src="/app/app.js" defer></script>
+  <script type="module" src="/app/app.js"></script>
 </head>
 <body>
+  <a class="skip-link" href="#content">Skip to content</a>
   <div class="app-shell">
-    <aside class="sidebar">
-      <a class="brand" href="#/overview" aria-label="TreatMind overview">
-        <span class="brand-icon">TM</span>
+    <aside class="sidebar" id="sidebar">
+      <a class="brand" href="#/overview">
+        <img src="/app/icon.svg" alt="" width="34" height="34">
         <span><strong>TreatMind</strong><small>Security operations</small></span>
       </a>
-      <div class="nav-label">Workspace</div>
-      <nav class="navigation" aria-label="Main navigation">
-        <a href="#/overview" data-view="overview"><span class="nav-glyph">◫</span>Overview</a>
-        <a href="#/assessments" data-view="assessments"><span class="nav-glyph">▤</span>Assessments</a>
-        <a href="#/capabilities" data-view="capabilities"><span class="nav-glyph">◈</span>Capabilities</a>
-        <a href="#/settings" data-view="settings"><span class="nav-glyph">⚙</span>Settings</a>
-      </nav>
-      <div class="sidebar-bottom">
-        <span class="local-state"><i></i>Local dashboard</span>
-        <button id="logout-button" class="logout-button" type="button">Log out</button>
-      </div>
+      <nav id="navigation" class="navigation" aria-label="Main"></nav>
+      <button id="logout-button" class="button quiet" type="button">Log out</button>
     </aside>
-
-    <main class="main-content">
+    <div class="scrim" id="scrim" hidden></div>
+    <div class="main-column">
       <header class="topbar">
-        <div><p class="eyebrow">TREATMIND / OPERATIONS</p><h1 id="page-title">Overview</h1></div>
-        <div class="topbar-status"><span class="status-dot"></span><span>Authenticated session</span></div>
+        <button id="menu-button" class="button icon-button" type="button" aria-controls="sidebar" aria-expanded="false" aria-label="Open menu">
+          <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3 5h14M3 10h14M3 15h14"/></svg>
+        </button>
+        <h1 id="page-title" tabindex="-1">Loading</h1>
+        <div id="page-actions" class="page-actions"></div>
+        <a id="live-status" class="live-status" href="#/live" data-state="connecting" role="status">Connecting</a>
       </header>
-      <div id="alert" class="alert" role="alert" hidden></div>
-      <div id="content" aria-live="polite"><section class="loading-panel">Loading persisted dashboard data…</section></div>
-      <footer>Local-only dashboard · Values shown are read from persisted TreatMind state.</footer>
-    </main>
+      <div id="stale" class="notice warn" role="status" hidden></div>
+      <main id="content" tabindex="-1"><p class="loading">Loading the dashboard…</p></main>
+    </div>
   </div>
+  <dialog id="drawer" class="drawer" aria-labelledby="drawer-title"></dialog>
+  <div id="toasts" class="toasts" role="status" aria-live="polite"></div>
+  <div id="tooltip" class="tooltip" role="tooltip" hidden></div>
+  <noscript>The dashboard needs JavaScript. The basic pages at / work without it.</noscript>
 </body>
 </html>

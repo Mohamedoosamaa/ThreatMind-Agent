@@ -41,6 +41,8 @@ class EventType(str, Enum):
     TOOL_PROGRESS = "tool.progress"
     TOOL_COMPLETED = "tool.completed"
     TOOL_FAILED = "tool.failed"
+    # The scanner declined this input before starting (for example a PE parser given an ELF file).
+    TOOL_SKIPPED = "tool.skipped"
     # Phase 26: a step was started but its outcome was never recorded (crash recovery).
     TOOL_INTERRUPTED = "tool.interrupted"
     EVIDENCE_COLLECTED = "evidence.collected"

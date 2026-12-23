@@ -5,6 +5,7 @@ from copy import deepcopy
 from types import MappingProxyType
 from typing import Iterable
 
+from .platform_catalog import BLUE_TEAM_SCANNER_IDS, PLATFORM_SCANNER_IDS
 from .models import SafetyClassification, ToolAvailability, ToolDefinition
 
 
@@ -23,8 +24,8 @@ class ToolRegistry:
             raise ValueError(f"duplicate tool_id: {definition.tool_id}")
         if not isinstance(scanner_id, str) or scanner_id not in _ENGINE_SCANNER_ALLOWLIST:
             raise ValueError("scanner_id is not an explicitly supported engine scanner")
-        if definition.category.value == "blue_team":
-            raise ValueError("Blue Team tools are not registered until implementations are supplied and verified")
+        if (definition.category.value == "blue_team") is not (scanner_id in BLUE_TEAM_SCANNER_IDS):
+            raise ValueError("Blue Team tools must be bound to a reviewed Blue Team scanner, and only they may be")
         if definition.safety_classification is SafetyClassification.PROHIBITED:
             raise ValueError("prohibited tools cannot be registered for execution")
         self._definitions[definition.tool_id] = definition
@@ -81,11 +82,14 @@ class ToolRegistry:
 
 _ENGINE_SCANNER_ALLOWLIST = frozenset({
     "dns", "domain", "netaddr", "nmap", "dpkt", "netifaces", "requests", "httpx", "beautifulsoup4", "passlib", "pefile",
-})
+}) | PLATFORM_SCANNER_IDS
 
 
 def build_default_tool_registry(availability_inspector=None) -> ToolRegistry:
-    """Build the reviewed initial set. Blue Team deliberately has no entries."""
+    """Build the original reviewed set of eleven tools.
+
+    ``build_platform_tool_registry`` adds the other scanners and Blue Team.
+    """
     from .defaults import DEFAULT_TOOL_BINDINGS
 
     registry = ToolRegistry(availability_inspector)

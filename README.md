@@ -2,48 +2,113 @@
 
 Standalone, scope-controlled Python security assessment module. Phase 1 provides target validation, plugin lifecycle, orchestration, and normalized findings. Phase 2 adds read-only reconnaissance using DNS, WHOIS, RDAP, domain parsing, Shodan, and Censys. Phase 3 adds active conservative Nmap assessment, offline packet analysis, network range analysis, and local interface inventory.
 
-## Install
+## Quick start
 
-```powershell
-py -m venv .venv
-.\.venv\Scripts\Activate.ps1
-python -m pip install -e ".[dev]"
-```
-
-Since Phase 26 the package has **no mandatory third-party dependencies**: the core engine, policy, runtime,
-dashboards, and reporting (JSON/HTML/CSV) import with the standard library only. Scanner and integration
-libraries are optional extras; a scanner whose library is absent reports `NOT_INSTALLED` and is never run.
-
-| Extra | Installs |
-|---|---|
-| `recon` | dnspython, python-whois, ipwhois, tldextract, shodan, censys |
-| `network` | python-nmap, scapy, pyshark, dpkt, netaddr |
-| `interface-inventory` | netifaces (native build; not part of `all`) |
-| `web` | requests, httpx, aiohttp, beautifulsoup4, selenium, playwright, wafw00f, mitmproxy |
-| `api` | requests, PyYAML, schemathesis |
-| `infrastructure` | impacket, ldap3 |
-| `auth` | passlib, bcrypt, argon2-cffi, PyJWT, python-jose |
-| `binary` | pefile, lief, capstone, keystone-engine, ropper (Python < 3.14), pwntools, angr, frida, unicorn, construct, psutil |
-| `reporting` | reportlab (PDF reports) |
-| `ai` | anthropic (the optional Claude planner provider) |
-| `all` | every extra above except `interface-inventory` |
-| `dev` | pytest, hypothesis |
+You need Python 3.10 to 3.13; 3.13 is recommended, because lock files with exact versions exist only for it. Everything is installed
+into a virtual environment inside this folder.
 
 ```bash
-python -m pip install "treatmind-security-engine[recon,web]"   # or ".[all,dev]" from a checkout
+python3 tools/install_dependencies.py --dry-run --groups all   # show the plan, change nothing
+python3 tools/install_dependencies.py --groups all             # show the plan, ask, install
 ```
 
-`requirements.txt` remains as a convenience equivalent of `.[all]`.
+On Kali, `tools/setup_kali.sh` also shows the exact `apt-get` command for missing programs and asks before it runs it. Kali now ships Python 3.14, which
+has no lock file yet. Without an installed Python 3.13, use `tools/setup_kali.sh --python 3.14 --without-lock`. On Windows,
+`powershell -ExecutionPolicy Bypass -File tools\setup_windows.ps1` lists missing programs and installs none of them. Windows blocks scripts by default; the option
+`-ExecutionPolicy Bypass` allows this one start and changes no setting.
 
-**Supported platforms.** Python 3.10–3.13 is declared. 3.11, 3.12 and 3.13 on Linux were verified in Phase 26
-(clean wheel install, CLI smoke tests, full test suite on 3.13). Python 3.10 was not available for verification.
-Process-isolated scanner timeouts need POSIX `fork`/`setsid`; on hosts without them, timeout enforcement is reported as
-unavailable and policy that requires enforcement denies execution. Windows was the historical development host but
-was not re-verified in Phase 26.
+Start the dashboard on Linux or macOS:
 
-On systems where `py` or `python` resolves to a Windows Store alias, invoke the installed interpreter by its full path to create the venv, then run commands through `.venv\Scripts\python.exe`.
+```bash
+mkdir -p data evidence
+export TREATMIND_DASHBOARD_TOKEN="$(python3 -c 'import secrets; print(secrets.token_urlsafe(32))')"
+echo "$TREATMIND_DASHBOARD_TOKEN"
+.venv/bin/treatmind-web-dashboard --database data/treatmind.db --evidence-directory evidence
+```
 
-Nmap and Wireshark/TShark are separate system programs. Install Nmap from the official Windows installer or your Linux package manager (`nmap` package); install Wireshark with TShark enabled or the standalone `tshark` package. Confirm `nmap --version` and `tshark --version` work in the same shell before scanning. Local interface inventory is optional; install it with `python -m pip install -e ".[interface-inventory]"` or `python -m pip install -r requirements-interface-inventory.txt`. `netifaces` uses a native extension; Windows may need Microsoft C++ Build Tools, and Linux may need Python development headers and a compiler. Without this extra, the interface scanner reports `NOT_INSTALLED`; other scanners remain available.
+Open `http://127.0.0.1:8765/` and sign in with the token. Files to analyze go in `evidence/`.
+
+More: [Requirements status](docs/REQUIREMENTS_STATUS.md) (what is still open), [Tool status report](docs/TOOL_STATUS_REPORT.md),
+[What each operation does](docs/OPERATION_BEHAVIOR.md), [Platform architecture](docs/PLATFORM_ARCHITECTURE.md).
+
+## What runs, what asks
+
+All 62 tools are offered. What an operation will do this time decides whether it runs, asks, or needs consent, never its name.
+
+| The operation | Answer |
+|---|---|
+| Works on local data or stays with the described target, and a control that was tested on this system keeps it there | Runs |
+| Requests one page of the target | Accept the risk once for this address. At most 3 requests |
+| Sends data to an outside service, DNS server, proxy or AI provider | Consent for each recipient and assessment. A saved key is not consent |
+| Can do more than TreatMind can prevent, signs in, sends attack strings, or reads more of this machine | Approval, valid once and for 15 minutes |
+
+> A web server can change data on any request, including `GET` and `HEAD`. TreatMind can control which requests it sends. It cannot
+> know or prove what the server does with them.
+
+| You use | How you answer |
+|---|---|
+| Dashboard | A new assessment first shows what will run. Tick what you allow |
+| Command line | A question in the terminal, or `--approve nmap.scan_network`, `--consent api.shodan.io`, `--acknowledge-request-risk https://host/` |
+| Python | `Authorization(approvals=[...], consents=[...], acknowledged=[...])` |
+
+What gets no answer is left out and named in the result. `--enable-operation TOOL.OPERATION` and `--standing-consent RECIPIENT` allow
+something in advance when the dashboard starts. The controls were tested on Linux only, so on Windows and macOS nearly everything asks.
+
+**Audit records.** Everything that needs an answer is recorded before it runs. No record, no run. The dashboard writes to its database,
+the command line to `data/treatmind-audit.db` or `--audit-database`. The log is tamper-evident, not tamper-proof: a person with full access
+to the file can replace it. A checkpoint that you keep elsewhere shows that:
+
+```bash
+treatmind-audit --database data/treatmind.db checkpoint --output checkpoint.txt
+treatmind-audit --database data/treatmind.db verify --checkpoint checkpoint.txt
+```
+
+From Python:
+
+```python
+from treatmind_security_engine import AuditLog, Authorization, SecurityEngine
+from treatmind_security_engine.targets import NetworkTarget
+
+with AuditLog("data/audit.db") as audit:
+    result = SecurityEngine().run_assessment(NetworkTarget("192.0.2.10", "network", ["192.0.2.10"]), scanners=["nmap"],
+                                             authorization=Authorization(approvals=["nmap.scan_network"]), audit=audit)
+```
+
+`create_runtime()` gives a program the agent under the same rules. A scanner that a program brings along must declare what it does with
+the class attribute `declared_behavior = DeclaredBehavior(network=False)` or `network=True`; otherwise it is refused.
+
+## Install
+
+`tools/install_dependencies.py` needs only Python. It installs exact versions with hashes from `requirements/locks/`, group by group, and
+continues after an interruption. It never installs globally, installs no system programs, downgrades nothing, and never changes an environment that
+it did not create. Checkov gets its own environment beside the main one, because its versions conflict with `pysigma`.
+
+| Option | Effect |
+|---|---|
+| `--list-groups` | Show every group |
+| `--groups red_team blue_team_siem` | Choose groups |
+| `--verify` | Run the controlled tests afterwards |
+| `--status` | Write `docs/INSTALLATION_REPORT.md` and `reports/dependency_status.json` for an existing environment |
+| `--python 3.12 --without-lock` | Use a version without a lock file. pip chooses the versions and checks no hashes |
+
+The groups are also extras for pip, for example `pip install ".[red-team]"`:
+
+| Group | Contents |
+|---|---|
+| `recon`, `network`, `web`, `api`, `infrastructure`, `auth`, `binary` | One area of the Red Team each; together `red-team` |
+| `blue-team-malware`, `-threat-intelligence`, `-network`, `-siem`, `-forensics`, `-cloud`, `-assessment`, `-cryptography` | One area of the Blue Team each; together `blue-team` (earlier name: `blue`) |
+| `reporting` or `dashboard` | PDF reports |
+| `ai`, `sovereigneg` | Optional AI providers for planning |
+| `all` | Everything above |
+| `interface-inventory` | `netifaces`; needs a C compiler, so it is not part of `all` |
+| `testing` (earlier name: `dev`), `development` | For work on TreatMind itself |
+
+The core, the rules, the agent, both dashboards and the JSON, HTML and CSV reports need no package at all. A tool whose package is
+missing reports `NOT_INSTALLED`. `mitmproxy` is offered from Python 3.12 and `ropper` up to 3.13. All packages and versions are in
+`treatmind_security_engine/registry/dependency_manifest.py`.
+
+**Systems.** The complete test suite runs on Linux with Python 3.10 to 3.13. The installer also runs in CI on Windows Server and in a Kali
+container. That is not proof for Windows 11 or a Kali machine: run `--verify` there. On Windows none of the controls is used, so nearly everything asks.
 
 ## Recon architecture
 
@@ -143,11 +208,11 @@ pristine copy, checks their contents, and smoke-tests a clean install.
 
 ## Web security assessment
 
-The web adapters are registered with the same `PluginManager` and run through `SecurityOrchestrator`. Requests, HTTPX, aiohttp, and HTML inspection use GET/HEAD with certificate verification enabled, bounded timeouts, and manual redirects. A redirect is followed only when its hostname appears in the target's explicit authorized scope. Browser resource requests are restricted to authorized hosts; HTML external references are reported but never fetched. No exploit payloads are sent. Cookie values and response bodies are omitted from report metadata.
+The web adapters are registered with the same `PluginManager` and run through `SecurityOrchestrator`. Requests, HTTPX, aiohttp, and HTML inspection use GET/HEAD with certificate verification enabled, bounded timeouts, and manual redirects. No redirect is followed unless you ask for it and approve it, and then only to the same scheme, host and port. The Playwright check loads one document without its images, frames and code unless you approve more. Selenium runs the page's code, so it always asks. A scope entry without a port covers only the port of the entered address. Only WAFW00F sends attack strings, and it always asks. Cookie values and response bodies are omitted from report metadata.
 
 Web target URLs must not contain userinfo or credential/token query parameters. Benign query parameters remain supported. CSV exports prefix spreadsheet formula-like text in untrusted cells to prevent scanner-controlled findings from being evaluated as formulas by spreadsheet software.
 
-Install Python dependencies with `python -m pip install -e ".[dev]"`. Install Chromium for Playwright with `python -m playwright install chromium`. Selenium requires Chrome/Chromium/Edge plus a matching ChromeDriver on PATH. WAFW00F requires its `wafw00f` command. Mitmproxy integration is currently supported on Linux/macOS only and requires `TREATMIND_MITMPROXY_URL` to point to a locally running proxy such as `http://127.0.0.1:8080`; Windows reports it as `NOT_SUPPORTED`. Mitmproxy TLS verification remains enabled.
+Install Chromium for Playwright with `python -m playwright install chromium`. Selenium requires Chrome/Chromium/Edge plus a matching ChromeDriver on PATH. WAFW00F requires its `wafw00f` command. Mitmproxy integration is currently supported on Linux/macOS only and requires `TREATMIND_MITMPROXY_URL` to point to a locally running proxy such as `http://127.0.0.1:8080`; Windows reports it as `NOT_SUPPORTED`. Mitmproxy TLS verification remains enabled.
 
 Examples:
 
@@ -156,7 +221,7 @@ python -m treatmind_security_engine.cli --target https://lab.example.test --type
 python -m playwright install chromium
 ```
 
-To enable more than one authorized host for redirects or browser resources, repeat `--scope` for each host. The initial URL host must be among them. Browser-based scanners may require a local browser installation and driver. WAF fingerprinting uses WAFW00F's JSON output mode and disables its redirect following so it does not probe a different host. Missing browsers, commands, proxy configuration, or Python modules are reported as explicit dependency/configuration statuses.
+Browser-based scanners may require a local browser installation and driver. WAF fingerprinting uses WAFW00F's JSON output mode and disables its redirect following so it does not probe a different host. Missing browsers, commands, proxy configuration, or Python modules are reported as explicit dependency/configuration statuses.
 
 Phase 4 tests use a local HTTP test server for real Requests, HTTPX, aiohttp, and HTML adapter behavior, including an out-of-scope redirect. They do not run Selenium or Playwright against a real browser, invoke WAFW00F against an external service, or capture traffic through a real mitmproxy instance.
 
@@ -181,6 +246,8 @@ python -m treatmind_security_engine.cli --target .\openapi.json --type api --api
 ```
 
 Optional CLI settings: `--timeout` accepts 1–60 seconds, `--max-cases` accepts 1–50, `--concurrency` accepts 1–4, and `--output` writes standardized assessment JSON. Schemathesis validation failures are classified as contract violations or potential behavior risks; they do not automatically establish an exploitable vulnerability. The scanner relies on Schemathesis' public OpenAPI loaders and generated cases (`case.call` plus operation response validation) [documented in its Python API](https://schemathesis.readthedocs.io/en/stable/reference/python/).
+
+The test has two steps. A specification at an address is one document and needs the acknowledged risk. Then the paths are known, and the test asks for approval of exactly these methods and paths.
 
 Example result fragment (illustrative shape; values are not scan results):
 
@@ -417,13 +484,12 @@ without executing tools. Use `python -m treatmind_security_engine.agent.dashboar
 live event replay. See [Phase 10 terminal dashboard](docs/PHASE10_TERMINAL_DASHBOARD.md).
 
 For the local web dashboards, run
-`python -m treatmind_security_engine.agent.web_dashboard --database <existing-local-runtime-database>`.
+`python -m treatmind_security_engine.agent.web_dashboard --database <local-runtime-database>`. The database is created when it does not exist.
 The server binds to loopback, requires the configured Bearer token, and also
-supports a browser login with short-lived server-side sessions. Open `/` for
-the existing server-rendered interface or `/app/` for the separate modern
-frontend application; both use the existing authenticated APIs. Cookie-based
+supports a browser login with short-lived server-side sessions. Open `/app/` for
+the main interface or `/` for the basic server-rendered pages. Cookie-based
 state-changing requests require same-origin CSRF validation. The standalone
-command retains its normal runtime controls and conservative default policy.
+command offers every tool and applies the rules above.
 See [Web dashboards](docs/PHASE11_WEB_DASHBOARD.md) and
 [Phase 12 access protection](docs/PHASE12_DASHBOARD_SECURITY.md).
 An embedding application can inject `RuntimeDashboardController` with its
@@ -472,7 +538,7 @@ The planner inspects every registered tool before planning, using `CapabilitySer
 `ToolRegistry` and `ToolAvailabilityInspector`. A tool is only reported `AVAILABLE` after an offline self-test
 of its operation path has passed; when its prerequisites are present but untested it is `UNVERIFIED`. Tool fallback uses only
 reviewed, registered, policy-approved alternatives (currently `requests.inspect_http` and `httpx.inspect_http`,
-both RESTRICTED and opt-in). Policy, authorization, and scope denials are never recovered, and nothing is retried
+both need an acknowledged address). Policy, authorization, and scope denials are never recovered, and nothing is retried
 after execution starts. The dashboard exposes `/capabilities`, `/api/capabilities`, and per-assessment
 `/planning`, `/fallbacks`, and `/coverage` endpoints. See `docs/PHASE25_CAPABILITY_AWARENESS_FALLBACK.md`.
 
@@ -502,9 +568,9 @@ reason codes (`provider_auth_failed`, `provider_timeout`, `provider_rate_limited
 Automated tests use mocks only. `scripts/provider_smoke.py --confirm-paid-call` performs one **billed** call and
 is never run automatically.
 
-**RESTRICTED tools are opt-in.** `requests.inspect_http` and `httpx.inspect_http` run only when enabled through
-`ExecutionPolicyConfig` (for example `ExecutionPolicyConfig((("requests", "inspect_http"), ("httpx",
-"inspect_http")))`). The default policy never enables them, and fallback never enables them implicitly.
+**Consent for the provider.** A configured provider is contacted only after consent for its address in the assessment, or with
+`--standing-consent`. It receives the objective, the authorized scope, the target type and internal ID, and the names of the candidate tools.
+Without consent the plan is made by the built-in rules.
 
 **Timeouts.** When the bound engine accepts deadlines and POSIX process isolation is available, `EngineAdapter`
 runs every scanner in its own process group and kills the group (SIGTERM, then SIGKILL after a grace period) at

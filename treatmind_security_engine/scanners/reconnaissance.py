@@ -8,6 +8,7 @@ import re
 from datetime import date, datetime
 from urllib.parse import urlparse
 
+from ..core import name_resolution
 from ..core.base_scanner import BaseScanner
 from ..core.result import ExecutionStatus, Finding, Severity, ToolExecution
 from ..targets import DomainTarget, IPAddressTarget, WebTarget
@@ -42,7 +43,10 @@ class DNSScanner(ReconScanner):
     def run_scan(self):
         import dns.exception
         import dns.resolver
-        resolver = dns.resolver.Resolver()
+        sample = name_resolution.sample_in_use()
+        resolver = dns.resolver.Resolver(configure=False) if sample else dns.resolver.Resolver()
+        if sample:
+            resolver.nameservers, resolver.port = list(sample[0]), sample[1]
         resolver.timeout = float(os.getenv("TREATMIND_DNS_TIMEOUT", "3"))
         resolver.lifetime = float(os.getenv("TREATMIND_DNS_LIFETIME", "6"))
         data, errors = {}, {}
@@ -174,7 +178,11 @@ class ShodanScanner(ReconScanner):
             info = api.host(self.target.identifier)
             return self._result({"ip_str": info.get("ip_str"), "org": info.get("org"), "isp": info.get("isp"), "country_name": info.get("country_name"), "ports": info.get("ports", []), "hostnames": info.get("hostnames", []), "services": [{"port": s.get("port"), "transport": s.get("transport"), "product": s.get("product"), "version": s.get("version"), "data": s.get("data"), "vulns": s.get("vulns")} for s in info.get("data", [])]})
         except shodan.APIError as exc:
-            return ToolExecution(self.name, ExecutionStatus.FAILED, f"Shodan API request failed: {str(exc)[:200]}")
+            # The service's own text can repeat the key, so only a fixed reason is returned.
+            text = str(exc).casefold()
+            reason = ("key_rejected" if "api key" in text else "access_denied" if "403" in text or "denied" in text else
+                      "no_information" if "no information" in text else "connection_failed" if "unable to connect" in text else "request_failed")
+            return ToolExecution(self.name, ExecutionStatus.FAILED, f"Shodan API request failed: {reason}.")
         except Exception as exc:
             return ToolExecution(self.name, ExecutionStatus.FAILED, f"Shodan request failed: {type(exc).__name__}")
 

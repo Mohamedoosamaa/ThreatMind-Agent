@@ -1,6 +1,7 @@
 """Minimal CLI for authorized reconnaissance assessments."""
 import argparse
 import json
+import os
 import sys
 
 from .core import SecurityOrchestrator
@@ -13,7 +14,11 @@ from .scanners.api import register_api_plugins
 from .scanners.infrastructure import register_infrastructure_plugins
 from .scanners.authentication import register_authentication_plugins
 from .scanners.binary import register_binary_plugins
-from .targets import APITarget, AuthenticationTarget, BinaryTarget, CaptureTarget, DockerTarget, DomainTarget, IPAddressTarget, InterfaceTarget, LinuxTarget, NetworkTarget, WebTarget, WindowsTarget
+from .scanners.blue_team import DEFENSIVE_TARGET_TYPES, register_blue_team_plugins
+from .targets import (APITarget, ArtifactTarget, AuthenticationTarget, BinaryTarget, CaptureTarget, CertificateTarget,
+                      ConfigTarget, DirectoryTarget, DockerTarget, DomainTarget, HostTarget, IPAddressTarget,
+                      InterfaceTarget, LinuxTarget, LogTarget, ManifestTarget, MemoryTarget, NetworkTarget, WebTarget,
+                      WindowsTarget)
 
 
 def _render_summary(result):
@@ -40,6 +45,47 @@ def _render_summary(result):
     return "\n".join(lines)
 
 
+def add_authorization_options(parser):
+    """The options that say what a person allows. Each one names a single thing; there is no 'approve all'."""
+    group = parser.add_argument_group("approval", "Operations that need an answer are left out and named when it is missing. "
+                                                  "In a terminal, TreatMind asks for each one.")
+    group.add_argument("--approve", action="append", default=[], metavar="TOOL.OPERATION",
+                       help="approve one operation for this run, for example nmap.scan_network; repeat for more")
+    group.add_argument("--consent", action="append", default=[], metavar="RECIPIENT",
+                       help="allow sending the named data to one recipient, for example api.shodan.io or a DNS server; repeat for more")
+    group.add_argument("--acknowledge-request-risk", action="append", default=[], metavar="ADDRESS",
+                       help="accept for this exact address that the server may change data on any request, GET and HEAD included")
+    group.add_argument("--own-service", action="append", default=[], metavar="HOST",
+                       help="mark a service, DNS server or proxy as your own; it is still shown and recorded")
+    group.add_argument("--audit-database", help="where audit records go (default: $TREATMIND_AUDIT_DATABASE or data/treatmind-audit.db)")
+    group.add_argument("--no-questions", action="store_true", help="never ask in the terminal")
+
+
+def own_services(names=()):
+    """Marked as the owner's own by option or in TREATMIND_OWN_SERVICES (separated by commas)."""
+    return [*names, *(item for item in os.environ.get("TREATMIND_OWN_SERVICES", "").split(",") if item.strip())]
+
+
+def authorization_from(args):
+    from .policy.approvals import Authorization, ask_in_terminal
+    interactive = not args.no_questions and sys.stdin is not None and sys.stdin.isatty()
+    return Authorization(actor="command line", approvals=args.approve, consents=args.consent, acknowledged=args.acknowledge_request_risk,
+                         own_services=own_services(args.own_service), ask=ask_in_terminal if interactive else None)
+
+
+def open_audit(path=None):
+    """The audit log, or None with an explanation on the terminal. Operations that need a record then do not run."""
+    from .policy.audit import CHECKPOINT_ENV, DATABASE_ENV, DEFAULT_DATABASE, AuditError, AuditLog
+    path = path or os.environ.get(DATABASE_ENV) or DEFAULT_DATABASE
+    try:
+        log = AuditLog(path, checkpoint_file=os.environ.get(CHECKPOINT_ENV) or None)
+    except AuditError as exc:
+        print(f"No audit records: {exc} Operations that need approval or consent will not run.", file=sys.stderr)
+        return None
+    print(f"Audit records: {path}", file=sys.stderr)
+    return log
+
+
 # Exit codes (see README "Exit codes"). argparse itself exits 2 on usage errors.
 EXIT_COMPLETE = 0
 EXIT_SCANNER_FAILED = 1
@@ -49,9 +95,13 @@ EXIT_INCOMPLETE_COVERAGE = 3  # only with --exit-codes distinct
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description="TreatMind authorized security assessment")
-    parser.add_argument("--target", required=True, help="Domain, URL, IP/CIDR, PCAP path, or interface name")
-    parser.add_argument("--type", required=True, choices=("domain", "web", "api", "auth", "binary", "ip", "network", "linux", "windows", "docker", "pcap", "interface"))
-    parser.add_argument("--scope", required=True, action="append", help="Authorized hostname, IP, or CIDR; repeatable")
+    parser.add_argument("--target", required=True, help="Domain, URL, IP/CIDR, interface name, 'localhost', or the path of a file or directory to analyze")
+    parser.add_argument("--type", required=True, choices=("domain", "web", "api", "auth", "binary", "ip", "network", "linux", "windows", "docker", "pcap", "interface",
+                                                             "artifact", "log", "config", "manifest", "certificate", "memory", "directory", "host"))
+    parser.add_argument("--scope", required=True, action="append", help="Authorized hostname, IP, CIDR, or file/directory path; repeatable")
+    parser.add_argument("--blue-team", action="store_true",
+                        help="Also run the defensive tools that support an ip, domain, pcap, or binary target. "
+                             "Configured reputation and SIEM services then receive the target's value")
     parser.add_argument("--api-base-url", help="Explicit authorized API server URL for a local/remote OpenAPI document")
     parser.add_argument("--timeout", type=float, default=8.0, help="API request timeout in seconds")
     parser.add_argument("--max-cases", type=int, default=5, help="Maximum generated API cases (1-50)")
@@ -64,7 +114,7 @@ def main(argv=None):
     parser.add_argument("--output-dir", default="./reports", help="Directory for --report-format output (default: ./reports)")
     parser.add_argument("--enable-smb", action="store_true", help="Explicitly authorize the SMB negotiation check for this host")
     parser.add_argument("--architecture", help="Explicit architecture for raw binary disassembly, e.g. x86_64 or arm64")
-    parser.add_argument("--nmap-profile", choices=("discovery", "safe", "full_safe", "custom"), help="Nmap scan profile; full_safe scans all TCP ports and can take much longer")
+    parser.add_argument("--nmap-profile", choices=("discovery", "safe", "connect", "full_safe", "custom"), help="Nmap scan profile; connect leaves out version detection; full_safe scans all TCP ports and can take much longer")
     parser.add_argument("--ports", help="TCP ports/ranges for --nmap-profile custom, e.g. 22,80,443 or 1-1000,8080")
     parser.add_argument("--nmap-timeout", type=int, help="Nmap process wall-clock timeout in seconds (1-1800); defaults scale by profile")
     parser.add_argument("--nmap-host-timeout", type=int, help="Nmap per-host timeout in seconds (1-1800); cannot exceed process timeout")
@@ -76,7 +126,13 @@ def main(argv=None):
                         help="Exit-code scheme. legacy (default): 0 complete, 1 a scanner failed, 2 incomplete "
                              "coverage OR usage error. distinct: 0 complete, 1 a scanner failed, 2 usage error, "
                              f"{EXIT_INCOMPLETE_COVERAGE} incomplete coverage")
+    add_authorization_options(parser)
     args = parser.parse_args(argv)
+    try:
+        authorization = authorization_from(args)
+    except ValueError as exc:
+        parser.error(str(exc))
+    audit = None
     if args.type != "network" and any(value is not None for value in (args.nmap_profile, args.ports, args.nmap_timeout, args.nmap_host_timeout)):
         parser.error("Nmap options can only be used with --type network")
     if args.nmap_profile == "custom" and not args.ports:
@@ -101,7 +157,9 @@ def main(argv=None):
             args.ports = NmapScanner.normalize_ports(args.ports)
         except ValueError as exc:
             parser.error(str(exc))
-    target_cls = {"domain": DomainTarget, "web": WebTarget, "api": APITarget, "auth": AuthenticationTarget, "binary": BinaryTarget, "ip": IPAddressTarget, "network": NetworkTarget, "linux": LinuxTarget, "windows": WindowsTarget, "docker": DockerTarget, "pcap": CaptureTarget, "interface": InterfaceTarget}[args.type]
+    target_cls = {"domain": DomainTarget, "web": WebTarget, "api": APITarget, "auth": AuthenticationTarget, "binary": BinaryTarget, "ip": IPAddressTarget, "network": NetworkTarget, "linux": LinuxTarget, "windows": WindowsTarget, "docker": DockerTarget, "pcap": CaptureTarget, "interface": InterfaceTarget,
+                  "artifact": ArtifactTarget, "log": LogTarget, "config": ConfigTarget, "manifest": ManifestTarget, "certificate": CertificateTarget,
+                  "memory": MemoryTarget, "directory": DirectoryTarget, "host": HostTarget}[args.type]
     try:
         if args.type == "api":
             target = APITarget(args.target, "api", args.scope, base_url=args.api_base_url, timeout=args.timeout, max_cases=args.max_cases, concurrency=args.concurrency, auth_env=args.auth_env, allow_state_changing=args.allow_state_changing, isolated_test_environment=args.isolated_test_environment)
@@ -118,16 +176,24 @@ def main(argv=None):
         if args.enable_smb: target.available_services.append("smb")
         if args.report_format and args.output:
             parser.error("--output is for legacy JSON output; use --output-dir with --report-format")
-        plugins = build_default_plugin_manager((register_reconnaissance_plugins, register_network_plugins,
-                                                register_web_plugins, register_api_plugins,
-                                                register_infrastructure_plugins, register_authentication_plugins,
-                                                register_binary_plugins))
+        registerers = [register_reconnaissance_plugins, register_network_plugins, register_web_plugins,
+                       register_api_plugins, register_infrastructure_plugins, register_authentication_plugins,
+                       register_binary_plugins]
+        if args.blue_team or args.type in DEFENSIVE_TARGET_TYPES:
+            registerers.append(register_blue_team_plugins)
+        plugins = build_default_plugin_manager(tuple(registerers))
         if args.scanner_timeout is not None:
             from .core.isolation import ScannerDeadline
             deadlines = {name: ScannerDeadline(args.scanner_timeout) for name in plugins.names()}
-            result = SecurityOrchestrator(plugins, deadlines=deadlines).assess(target)
+            orchestrator = SecurityOrchestrator(plugins, deadlines=deadlines)
         else:
-            result = SecurityOrchestrator(plugins).assess(target)
+            orchestrator = SecurityOrchestrator(plugins)
+        audit = open_audit(args.audit_database)
+        orchestrator.authorization, orchestrator.audit, orchestrator.entry_point = authorization, audit, "cli"
+        result = orchestrator.assess(target)
+        for item in result.executions:
+            if item.status.value == "SKIPPED" and (item.details or {}).get("left_out"):
+                print(f"{item.tool}: {item.message}", file=sys.stderr)
         if args.report_format:
             from .reporting import ReportGenerator
             report_path = ReportGenerator().generate(result, args.report_format, args.output_dir)
@@ -148,6 +214,9 @@ def main(argv=None):
         return EXIT_COMPLETE
     except (ValueError, TypeError, ReportGenerationError) as exc:
         parser.error(str(exc))
+    finally:
+        if audit is not None:
+            audit.close()
 
 
 if __name__ == "__main__":

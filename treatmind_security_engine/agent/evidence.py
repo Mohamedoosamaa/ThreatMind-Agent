@@ -5,9 +5,10 @@ from dataclasses import dataclass
 from datetime import datetime
 import hashlib
 import json
+import math
 from typing import Any, Mapping
 
-from .schemas import MAX_EVENT_PAYLOAD_BYTES, freeze_json_object, thaw_json, validate_identifier, validate_utc_datetime
+from .schemas import MAX_EVENT_PAYLOAD_BYTES, MAX_JSON_DEPTH, _SECRET_KEY, _SECRET_TEXT, freeze_json_object, thaw_json, validate_identifier, validate_utc_datetime
 
 
 MAX_EVIDENCE_BYTES = MAX_EVENT_PAYLOAD_BYTES
@@ -60,3 +61,54 @@ class EvidenceRecord:
         if len(encoded) != self.reference.byte_size or expected_digest != self.reference.sha256:
             raise ValueError("evidence payload does not match its reference digest and size")
         object.__setattr__(self, "payload", frozen)
+
+
+def redact_secrets(value: Any, *, depth: int = 0, items: int = 200, text: int = 2000) -> Any:
+    """A bounded JSON copy without secret-like fields or text. Removed content is marked, not dropped silently."""
+    if value is None or isinstance(value, (bool, int)):
+        return value
+    if isinstance(value, float):
+        return value if math.isfinite(value) else None
+    if isinstance(value, Mapping):
+        if depth >= MAX_JSON_DEPTH - 2:
+            return "[nested data omitted]"
+        result, removed = {}, 0
+        for key, item in list(value.items())[:items]:
+            if _SECRET_KEY.search(str(key)):
+                removed += 1
+            else:
+                result[str(key)] = redact_secrets(item, depth=depth + 1, items=items, text=text)
+        if removed:
+            result["redacted_fields"] = removed
+        if len(value) > items:
+            result["omitted_fields"] = len(value) - items
+        return result
+    if isinstance(value, (list, tuple, set, frozenset)):
+        if depth >= MAX_JSON_DEPTH - 2:
+            return "[nested data omitted]"
+        values = list(value)
+        result = [redact_secrets(item, depth=depth + 1, items=items, text=text) for item in values[:items]]
+        return result + [f"[{len(values) - items} more omitted]"] if len(values) > items else result
+    from ..reporting.generator import _sanitize
+    rendered = _sanitize(str(getattr(value, "value", value)))
+    rendered = rendered if len(rendered) <= text else rendered[:text] + " [truncated]"
+    return "[redacted]" if _SECRET_TEXT.search(rendered) else rendered
+
+
+def execution_evidence(execution: Any) -> dict[str, Any]:
+    """What one completed tool run reported, small and clean enough to persist."""
+    base = {"scanner": execution.tool, "status": getattr(execution.status, "value", str(execution.status)),
+            "duration_seconds": round(max(0.0, float(execution.duration_seconds)), 3),
+            "summary": redact_secrets(execution.message),
+            "findings": [{"finding_id": item.finding_id, "title": redact_secrets(item.title),
+                          "severity": getattr(item.severity, "value", str(item.severity))} for item in execution.findings[:200]]}
+    details = getattr(execution, "details", None) or {}
+    for items, text in ((200, 2000), (50, 500), (15, 200), (5, 100)):
+        candidate = {**base, "details": redact_secrets(details, items=items, text=text)}
+        try:
+            canonical_evidence_bytes(candidate)
+            return candidate
+        except (TypeError, ValueError):
+            continue
+    base["findings"] = base["findings"][:20]
+    return {**base, "details": "Output was too large to store as evidence."}

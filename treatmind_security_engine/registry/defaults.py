@@ -1,30 +1,32 @@
 """Explicit metadata for scanner adapters reviewed for the Phase 3 seam."""
 from types import MappingProxyType
 
+from ..registry.dependency_manifest import tool_needs
 from ..registry.models import SafetyClassification, ToolCategory, ToolDefinition
+from ..registry.platform_catalog import PLATFORM_TOOL_BINDINGS
 
 
-def _tool(tool_id, display, description, targets, operation, category, dependencies, timeout=60, configuration=(), safety=SafetyClassification.SAFE_READ_ONLY, maximum_timeout=None):
+def _tool(tool_id, display, description, targets, operation, category, timeout=60, configuration=(), safety=SafetyClassification.SAFE_READ_ONLY, maximum_timeout=None):
     return ToolDefinition(tool_id, display, description, category, tuple(targets), (operation,),
-                          safety, tuple(dependencies), tuple(configuration),
+                          safety, tool_needs(tool_id).modules, tuple(configuration),
                           timeout, maximum_timeout or min(timeout * 2, 3600))
 
 
 DEFAULT_TOOL_BINDINGS = (
-    (_tool("dns", "DNS lookup", "Read DNS record metadata for a scoped hostname.", {"domain", "hostname"}, "lookup_records", ToolCategory.RED_TEAM, ("dns",)), "dns"),
-    (_tool("domain", "Domain normalization", "Normalize domain and URL host components locally.", {"domain", "hostname", "web", "api"}, "normalize_domain", ToolCategory.ANALYSIS, ("tldextract",)), "domain"),
-    (_tool("netaddr", "Network range analysis", "Analyze a scoped IP or CIDR without active probing.", {"network", "ip"}, "analyze_range", ToolCategory.ANALYSIS, ("netaddr",)), "netaddr"),
-    (_tool("nmap", "Nmap network scan", "Perform an explicitly enabled, scope-bound Nmap TCP scan.", {"network", "ip"}, "scan_network", ToolCategory.RED_TEAM, ("nmap",), 180, safety=SafetyClassification.RESTRICTED, maximum_timeout=360), "nmap"),
-    (_tool("dpkt", "PCAP analysis", "Parse an authorized local packet capture offline.", {"pcap"}, "analyze_capture", ToolCategory.ANALYSIS, ("dpkt",)), "dpkt"),
-    (_tool("netifaces", "Interface inventory", "Read local interface and gateway metadata.", {"interface"}, "inventory_interfaces", ToolCategory.SHARED, ("netifaces",)), "netifaces"),
-    (_tool("requests", "HTTP metadata inspection", "Perform scoped HTTP HEAD and GET requests; GET may have target-side effects.", {"web"}, "inspect_http", ToolCategory.RED_TEAM, ("requests",), 8, safety=SafetyClassification.RESTRICTED, maximum_timeout=30), "requests"),
+    (_tool("dns", "DNS lookup", "Read DNS record metadata for a scoped hostname.", {"domain", "hostname"}, "lookup_records", ToolCategory.RED_TEAM), "dns"),
+    (_tool("domain", "Domain normalization", "Normalize domain and URL host components locally.", {"domain", "hostname", "web", "api"}, "normalize_domain", ToolCategory.ANALYSIS), "domain"),
+    (_tool("netaddr", "Network range analysis", "Analyze a scoped IP or CIDR without active probing.", {"network", "ip"}, "analyze_range", ToolCategory.ANALYSIS), "netaddr"),
+    (_tool("nmap", "Nmap network scan", "Perform an explicitly enabled, scope-bound Nmap TCP scan.", {"network", "ip"}, "scan_network", ToolCategory.RED_TEAM, 180, safety=SafetyClassification.RESTRICTED, maximum_timeout=360), "nmap"),
+    (_tool("dpkt", "PCAP analysis", "Parse an authorized local packet capture offline.", {"pcap"}, "analyze_capture", ToolCategory.ANALYSIS), "dpkt"),
+    (_tool("netifaces", "Interface inventory", "Read local interface and gateway metadata.", {"interface"}, "inventory_interfaces", ToolCategory.SHARED), "netifaces"),
+    (_tool("requests", "HTTP metadata inspection", "Perform scoped HTTP HEAD and GET requests; GET may have target-side effects.", {"web"}, "inspect_http", ToolCategory.RED_TEAM, 8, safety=SafetyClassification.RESTRICTED, maximum_timeout=30), "requests"),
     # Reviewed alternative for inspect_http: HTTPXScanner performs the same scoped HEAD plus GET with
     # TLS verification, the same in-scope redirect handling, and the shared inspect_response analysis.
     # RESTRICTED like requests, so it never runs unless the user policy enables it explicitly.
-    (_tool("httpx", "HTTP metadata inspection (HTTPX)", "Perform scoped HTTP HEAD and GET requests with HTTPX; GET may have target-side effects.", {"web"}, "inspect_http", ToolCategory.RED_TEAM, ("httpx",), 8, safety=SafetyClassification.RESTRICTED, maximum_timeout=30), "httpx"),
-    (_tool("beautifulsoup4", "HTML structure inspection", "Fetch one scoped page with GET, then parse its structure and references without fetching linked resources.", {"web"}, "inspect_html", ToolCategory.ANALYSIS, ("bs4", "requests"), 8, safety=SafetyClassification.RESTRICTED, maximum_timeout=30), "beautifulsoup4"),
-    (_tool("passlib", "Password hash analysis", "Analyze locally supplied password-hash properties without remote authentication.", {"auth"}, "analyze_hash", ToolCategory.ANALYSIS, ("passlib",)), "passlib"),
-    (_tool("pefile", "PE static analysis", "Inspect local PE metadata without executing the file.", {"binary"}, "analyze_pe", ToolCategory.ANALYSIS, ("pefile",), 120), "pefile"),
+    (_tool("httpx", "HTTP metadata inspection (HTTPX)", "Perform scoped HTTP HEAD and GET requests with HTTPX; GET may have target-side effects.", {"web"}, "inspect_http", ToolCategory.RED_TEAM, 8, safety=SafetyClassification.RESTRICTED, maximum_timeout=30), "httpx"),
+    (_tool("beautifulsoup4", "HTML structure inspection", "Fetch one scoped page with GET, then parse its structure and references without fetching linked resources.", {"web"}, "inspect_html", ToolCategory.ANALYSIS, 8, safety=SafetyClassification.RESTRICTED, maximum_timeout=30), "beautifulsoup4"),
+    (_tool("passlib", "Password hash analysis", "Analyze locally supplied password-hash properties without remote authentication.", {"auth"}, "analyze_hash", ToolCategory.ANALYSIS), "passlib"),
+    (_tool("pefile", "PE static analysis", "Inspect local PE metadata without executing the file.", {"binary"}, "analyze_pe", ToolCategory.ANALYSIS, 120), "pefile"),
 )
 
 class _TrustedExecutionBinding:
@@ -55,7 +57,7 @@ class _TrustedExecutionBinding:
 # used as the source of execution trust.
 _TRUSTED_EXECUTION_BINDINGS = MappingProxyType({
     definition.tool_id: _TrustedExecutionBinding(definition, scanner_id)
-    for definition, scanner_id in DEFAULT_TOOL_BINDINGS
+    for definition, scanner_id in (*DEFAULT_TOOL_BINDINGS, *PLATFORM_TOOL_BINDINGS)
 })
 
 
@@ -117,9 +119,22 @@ def reviewed_fallbacks(tool_id, operation_id):
             yield value
 
 
-def default_safe_execution_operations():
-    """Return the conservative automatic operation set as immutable ID pairs."""
+def _safe_operations(tool_ids):
     return tuple(sorted((item.tool_id, operation_id)
                         for item in _TRUSTED_EXECUTION_BINDINGS.values()
-                        if item.safety_classification is SafetyClassification.SAFE_READ_ONLY
+                        if item.tool_id in tool_ids and item.safety_classification is SafetyClassification.SAFE_READ_ONLY
                         for operation_id in item.operation_ids))
+
+
+def default_safe_execution_operations():
+    """Return the conservative automatic operation set as immutable ID pairs.
+
+    It covers the default registry only, so an existing integration never starts
+    running additional tools because the platform catalog grew.
+    """
+    return _safe_operations({definition.tool_id for definition, _ in DEFAULT_TOOL_BINDINGS})
+
+
+def platform_safe_execution_operations():
+    """Return every reviewed SAFE_READ_ONLY operation in the platform catalog."""
+    return _safe_operations(set(_TRUSTED_EXECUTION_BINDINGS))

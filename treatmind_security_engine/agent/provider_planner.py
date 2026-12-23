@@ -2,13 +2,16 @@
 from __future__ import annotations
 
 from dataclasses import replace
+import json
 import math
 from threading import BoundedSemaphore, Event, Lock, Thread
+from time import monotonic
 
 from .enums import PlanningMode
 from .models import AgentPlan, TargetReference
 from .schemas import validate_identifier
 from .planner import DeterministicPlanner, PlanningDecision, PlanningResult
+from ..core import credentials
 from .providers import (PlanCandidate, PlanProposal, PlannerProvider, PlannerUnavailableError, PlanningRequest,
                         ProviderError, ProviderTimeoutError)
 from .ai_providers import classify_provider_exception
@@ -144,10 +147,24 @@ class LLMPlanner(DeterministicPlanner):
             tuple(PlanCandidate(step.step_id, step.tool_id, step.operation_id) for step in baseline.plan.steps),
         )
         try:
+            for text in (objective, *context.authorized_scope):
+                credentials.require_no_secret(text, "text for the AI provider")
+            credentials.require_absent(json.dumps(request.to_dict(), ensure_ascii=False), "a request to the AI provider")
+        except credentials.CredentialMisplaced:
+            return self._unavailable(baseline, "provider_secret_blocked")
+        admission, refused = self._admit(context, bool(request.candidates))
+        if refused is not None:
+            return self._unavailable(baseline, refused)
+        started, outcome = monotonic(), "COMPLETED"
+        try:
             raw_proposal = self._propose(request)
         except Exception as exc:
             # Only a fixed reason code survives; exception details are dropped.
-            return self._unavailable(baseline, classify_provider_exception(exc).reason_code)
+            outcome = classify_provider_exception(exc).reason_code
+            return self._unavailable(baseline, outcome)
+        finally:
+            if admission is not None:
+                admission.finish(outcome, seconds=monotonic() - started)
 
         try:
             proposal = raw_proposal if isinstance(raw_proposal, PlanProposal) else PlanProposal.from_dict(raw_proposal)
@@ -197,6 +214,22 @@ class LLMPlanner(DeterministicPlanner):
                                   tool_fallbacks=baseline.tool_fallbacks, coverage=coverage)
         except Exception:
             return self._unavailable(baseline, "invalid_provider_proposal")
+
+    def _admit(self, context: AssessmentContext, contacts_provider: bool):
+        """(admission, None) after consent and a written audit record, or (None, reason code). No record, no request."""
+        rules = self.policy_engine.operation_rules
+        if rules is None or not contacts_provider:
+            return None, None
+        from ..policy.audit import AuditError
+        from ..policy.operation_risk import NotAdmitted
+        try:
+            admission = rules.gate(context.assessment_id).admit_provider(self.provider, context.target)
+            admission.begin()
+            return admission, None
+        except NotAdmitted as exc:
+            return None, "provider_audit_failed" if exc.code.startswith("audit") else "provider_consent_required"
+        except AuditError:
+            return None, "provider_audit_failed"
 
     def _unavailable(self, baseline: PlanningResult, reason_code: str) -> PlanningResult:
         if not self.fallback_enabled:

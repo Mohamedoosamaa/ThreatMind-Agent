@@ -13,9 +13,10 @@ from urllib.parse import urljoin, urlparse
 from ..core.base_scanner import BaseScanner
 from ..core.result import ExecutionStatus, Finding, Severity, ToolExecution
 from ..targets import APITarget
+from ..targets.base_target import web_scope_covers
 
 MAX_SPEC_BYTES = 2_000_000
-SAFE_METHODS = {"GET", "HEAD", "OPTIONS"}
+READING_METHODS = {"GET", "HEAD", "OPTIONS"}
 STATE_CHANGING = {"POST", "PUT", "PATCH", "DELETE"}
 
 
@@ -42,9 +43,63 @@ def _external_refs(value):
         for child in value: yield from _external_refs(child)
 
 
+def parse_specification(text):
+    """Parse an OpenAPI document and refuse everything that would load something else."""
+    try:
+        document = json.loads(text)
+    except ValueError:
+        import yaml
+        try: document = yaml.safe_load(text)
+        except Exception as exc: raise ValueError(f"Invalid JSON/YAML OpenAPI specification: {type(exc).__name__}") from exc
+    if not isinstance(document, dict): raise ValueError("OpenAPI document root must be an object")
+    version = document.get("openapi")
+    swagger = document.get("swagger")
+    if not ((isinstance(version, str) and version.startswith("3.")) or swagger == "2.0"):
+        raise ValueError("Only OpenAPI 3.x and Swagger 2.0 specifications are supported")
+    if not isinstance(document.get("paths"), dict): raise ValueError("OpenAPI specification must contain a paths object")
+    if list(_external_refs(document)): raise ValueError("External $ref resolution is disabled; bundle references into the authorized specification")
+    return document
+
+
+def _base_url(target, document):
+    if target.base_url:
+        return target.base_url
+    source_url = target.identifier
+    declared = document.get("servers", [])
+    if declared and isinstance(declared[0], dict) and declared[0].get("url"):
+        return urljoin(source_url, declared[0]["url"])
+    if document.get("host"):
+        schemes = document.get("schemes") or [urlparse(source_url).scheme]
+        return f"{schemes[0]}://{document['host']}{document.get('basePath', '')}"
+    parsed_source = urlparse(source_url)
+    return f"{parsed_source.scheme}://{parsed_source.netloc}"
+
+
+def _allowed_methods(target):
+    return READING_METHODS | (STATE_CHANGING if target.allow_state_changing and target.isolated_test_environment else set())
+
+
+def planned_operations(target, text=None):
+    """The base address and every (method, path) that a test of this target may call. Reads a local file, never the network."""
+    if text is None:
+        path = Path(target.identifier)
+        if path.stat().st_size > MAX_SPEC_BYTES: raise ValueError("OpenAPI specification exceeds 2 MB size limit")
+        text = path.read_text(encoding="utf-8-sig")
+    try:
+        document = parse_specification(text)
+    except ImportError:
+        raise ValueError("PyYAML is needed to read this specification") from None
+    base = _base_url(target, document)
+    own = target.base_url or target.identifier
+    if not web_scope_covers(target.authorized_scope, base, own if "://" in own else base): raise ValueError("API base URL is outside authorized scope")
+    allowed = _allowed_methods(target)
+    return base, tuple((item["method"], item["path"]) for item in _schema_summary(document) if item["method"] in allowed)
+
+
 class SchemathesisScanner(BaseScanner):
     name = "schemathesis"
     supported_target_types = {"api"}
+    _step = _supplied = _approved = None
 
     def initialize(self, target):
         super().initialize(target)
@@ -60,13 +115,19 @@ class SchemathesisScanner(BaseScanner):
         except (ImportError, ValueError): available = False
         return available, "Install the 'schemathesis' dependency." if not available else ""
 
+    def apply_limits(self, limits):
+        self._step = limits.options.get("step")
+        self._supplied = limits.options.get("document")
+        self._approved = limits.options.get("operations")
+
     def _load_document(self):
-        import yaml
+        if self._supplied is not None:
+            return parse_specification(self._supplied), self._supplied, "file"
         import requests
         source = self.target.identifier
         if urlparse(source).scheme in {"http", "https"}:
             url = source
-            for _ in range(6):
+            for _ in range(1 if self._step else 6):
                 if not self._url_authorized(url): raise ValueError("OpenAPI specification URL is outside authorized scope")
                 response = requests.get(url, timeout=self.target.timeout, allow_redirects=False, verify=True,
                                         stream=True, headers={"Accept": "application/json, application/yaml, text/yaml"})
@@ -108,21 +169,11 @@ class SchemathesisScanner(BaseScanner):
                 raise ValueError("OpenAPI specification exceeds 2 MB size limit")
             text = content.decode("utf-8-sig")
             loader = "path"
-        try: document = yaml.safe_load(text)
-        except Exception as exc: raise ValueError(f"Invalid JSON/YAML OpenAPI specification: {type(exc).__name__}") from exc
-        if not isinstance(document, dict): raise ValueError("OpenAPI document root must be an object")
-        version = document.get("openapi")
-        swagger = document.get("swagger")
-        if not ((isinstance(version, str) and version.startswith("3.")) or swagger == "2.0"):
-            raise ValueError("Only OpenAPI 3.x and Swagger 2.0 specifications are supported")
-        if not isinstance(document.get("paths"), dict): raise ValueError("OpenAPI specification must contain a paths object")
-        refs = list(_external_refs(document))
-        if refs: raise ValueError("External $ref resolution is disabled; bundle references into the authorized specification")
-        return document, text, loader
+        return parse_specification(text), text, loader
 
     def _url_authorized(self, url):
-        host = (urlparse(url).hostname or "").casefold()
-        return any(host == (urlparse(entry if "://" in entry else "https://" + entry).hostname or "").casefold() for entry in self.target.authorized_scope)
+        own = self.target.base_url or self.target.identifier
+        return web_scope_covers(self.target.authorized_scope, url, own if "://" in own else url)
 
     def _finding(self, title, description, severity, evidence, classification):
         return Finding(title, description, self.target.target_id, self.name, severity, evidence=evidence, recommendation="Review the API contract and reproduce safely in the authorized test environment.", confidence=0.8, classification=classification)
@@ -177,21 +228,14 @@ class SchemathesisScanner(BaseScanner):
         start = time.perf_counter()
         try:
             self.validate_target(self.target)
+            document, text, source_kind = self._load_document()
+            if self._step == "specification":
+                # First of two steps: the listed paths must be approved before any of them is called.
+                return ToolExecution(self.name, ExecutionStatus.COMPLETED, "The specification was read.",
+                                     details={"specification_text": text}, duration_seconds=round(time.perf_counter() - start, 4))
             import schemathesis
             from schemathesis.generation.modes import GenerationMode
-            document, text, source_kind = self._load_document()
-            base_url = self.target.base_url
-            if not base_url:
-                source_url = self.target.identifier
-                declared = document.get("servers", [])
-                if declared and isinstance(declared[0], dict) and declared[0].get("url"):
-                    base_url = urljoin(source_url, declared[0]["url"])
-                elif document.get("host"):
-                    schemes = document.get("schemes") or [urlparse(source_url).scheme]
-                    base_url = f"{schemes[0]}://{document['host']}{document.get('basePath', '')}"
-                else:
-                    parsed_source = urlparse(source_url)
-                    base_url = f"{parsed_source.scheme}://{parsed_source.netloc}"
+            base_url = _base_url(self.target, document)
             if not self._url_authorized(base_url): raise ValueError("API base URL is outside authorized scope")
             schema = schemathesis.openapi.from_path(self.target.identifier) if source_kind == "path" else schemathesis.openapi.from_file(text)
             endpoints = _schema_summary(document)
@@ -200,7 +244,7 @@ class SchemathesisScanner(BaseScanner):
                 token = os.getenv(self.target.auth_env)
                 if not token: raise ValueError(f"Configured auth environment variable '{self.target.auth_env}' is missing")
                 headers["Authorization"] = f"Bearer {token}"
-            allowed = SAFE_METHODS | (STATE_CHANGING if self.target.allow_state_changing and self.target.isolated_test_environment else set())
+            allowed = _allowed_methods(self.target)
             selected = []
             skips = []
             for result in schema.get_all_operations():
@@ -210,8 +254,10 @@ class SchemathesisScanner(BaseScanner):
                 method = operation.method.upper()
                 if method not in allowed:
                     skips.append({"method": method, "path": operation.path, "reason": "state_changing_method_requires_isolated_opt_in"}); continue
+                if self._approved is not None and (method, operation.path) not in self._approved:
+                    skips.append({"method": method, "path": operation.path, "reason": "not_approved"}); continue
                 if len(selected) >= self.target.max_cases: break
-                # Positive then negative boundary case for safe methods. State changes are
+                # Positive then negative boundary case for GET, HEAD and OPTIONS. State changes are
                 # opt-in and get only a single positive example to limit side effects.
                 modes = [GenerationMode.POSITIVE] if method in STATE_CHANGING else [GenerationMode.POSITIVE, GenerationMode.NEGATIVE]
                 for mode in modes:

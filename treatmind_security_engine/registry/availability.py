@@ -21,6 +21,7 @@ from datetime import datetime, timezone
 from threading import RLock
 from typing import Callable, Mapping
 
+from .dependency_manifest import PACKAGES, PROGRAMS, tool_needs
 from .models import (OperationalReadiness, PermissionStatus, ToolAvailability, ToolAvailabilityState,
                      ToolDefinition, VerificationStatus)
 
@@ -238,34 +239,54 @@ class AvailabilityProbe:
     self_test_covers_operation: bool = False
 
 
+def _reviewed(tool_id: str, **details) -> AvailabilityProbe:
+    """A tool that needs no privilege. What it needs comes from the dependency manifest."""
+    needs = tool_needs(tool_id)
+    return AvailabilityProbe(needs.modules, needs.programs, needs.configuration, needs.credentials, (), **details)
+
+
 DEFAULT_PROBES: Mapping[str, AvailabilityProbe] = {
     # Phase 26: DNS and HTTP self-tests exercise the scanners' library paths
     # against loopback fixtures, so these tools can reach VERIFIED offline.
-    "dns": AvailabilityProbe(("dns",), privileges=(), self_test=_selftest_dns, self_test_covers_operation=True),
+    "dns": _reviewed("dns", self_test=_selftest_dns, self_test_covers_operation=True),
     # tldextract may download the public-suffix list on first use, so no self-test is run.
-    "domain": AvailabilityProbe(("tldextract",), privileges=()),
-    "netaddr": AvailabilityProbe(("netaddr",), privileges=(), self_test=_selftest_netaddr,
+    "domain": _reviewed("domain"),
+    "netaddr": _reviewed("netaddr", self_test=_selftest_netaddr,
                                  self_test_covers_operation=True),
     # Nmap requires both python-nmap (import name ``nmap``) and the external
     # ``nmap`` executable. Presence is prerequisite inspection only; a live
     # target scan is never used as an availability self-test.
-    "nmap": AvailabilityProbe(("nmap",), ("nmap",), privileges=()),
-    "dpkt": AvailabilityProbe(("dpkt",), privileges=(), self_test=_selftest_dpkt,
+    "nmap": _reviewed("nmap"),
+    "dpkt": _reviewed("dpkt", self_test=_selftest_dpkt,
                               self_test_covers_operation=True),
-    "netifaces": AvailabilityProbe(("netifaces",), privileges=(),
+    "netifaces": _reviewed("netifaces",
                                    self_test=_selftest_import("netifaces", "interfaces")),
-    "requests": AvailabilityProbe(("requests",), privileges=(), self_test=_selftest_requests_http,
+    "requests": _reviewed("requests", self_test=_selftest_requests_http,
                                   self_test_covers_operation=True),
-    "httpx": AvailabilityProbe(("httpx",), privileges=(), self_test=_selftest_httpx_http,
+    "httpx": _reviewed("httpx", self_test=_selftest_httpx_http,
                                self_test_covers_operation=True),
-    "beautifulsoup4": AvailabilityProbe(("bs4", "requests"), privileges=(), self_test=_selftest_bs4_html,
+    "beautifulsoup4": _reviewed("beautifulsoup4", self_test=_selftest_bs4_html,
                                         self_test_covers_operation=True),
-    "passlib": AvailabilityProbe(("passlib",), privileges=(), self_test=_selftest_passlib,
+    "passlib": _reviewed("passlib", self_test=_selftest_passlib,
                                  self_test_covers_operation=True),
-    "pefile": AvailabilityProbe(("pefile",), privileges=(), self_test=_selftest_import("pefile", "PE")),
+    "pefile": _reviewed("pefile", self_test=_selftest_import("pefile", "PE")),
 }
 
 SUPPORTED_PRIVILEGES = frozenset({"root", "cap_net_raw"})
+
+
+def locate_program(name: str) -> str | None:
+    """Look on PATH, beside the interpreter, and in the program's own environment (``<environment>-checkov``)."""
+    found = shutil.which(name)
+    if found:
+        return found
+    folder, suffix = ("Scripts", ".exe") if os.name == "nt" else ("bin", "")
+    places = [os.path.join(os.path.dirname(sys.executable), name + suffix)]
+    program = PROGRAMS.get(name)
+    if program is not None and program.package and PACKAGES[program.package].environment != "main":
+        own = os.path.join(f"{sys.prefix}-{PACKAGES[program.package].environment}", folder, name)
+        places += [own + suffix, own + ".cmd"] if suffix else [own]
+    return next((path for path in places if os.path.isfile(path)), None)
 
 
 class ToolAvailabilityInspector:
@@ -337,7 +358,7 @@ class ToolAvailabilityInspector:
     def _inspect(self, definition: ToolDefinition, probe: AvailabilityProbe, key: tuple, verify: bool) -> ToolAvailability:
         package_names = probe.packages or definition.required_dependencies
         packages = tuple((name, self._package_available(name)) for name in package_names)
-        executables = tuple((name, shutil.which(name) is not None) for name in probe.executables)
+        executables = tuple((name, self._executable_available(name)) for name in probe.executables)
         # Only report whether configured. Values and secret material are never returned.
         config_names = tuple(dict.fromkeys((*definition.required_configuration, *probe.configuration)))
         configuration = tuple((name, bool(os.environ.get(name))) for name in config_names)
@@ -433,6 +454,10 @@ class ToolAvailabilityInspector:
             return importlib.util.find_spec(name) is not None
         except (ImportError, ValueError):
             return False
+
+    @staticmethod
+    def _executable_available(name: str) -> bool:
+        return locate_program(name) is not None
 
     @staticmethod
     def _privilege_held(name: str) -> bool:

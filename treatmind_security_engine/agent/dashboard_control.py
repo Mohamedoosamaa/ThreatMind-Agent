@@ -4,13 +4,35 @@ from __future__ import annotations
 from concurrent.futures import Future, ThreadPoolExecutor, TimeoutError as FutureTimeout
 from copy import deepcopy
 import hashlib
+import json
 from pathlib import Path
 from threading import BoundedSemaphore, Event, RLock
+from time import monotonic
 from typing import Any, Mapping
 from uuid import uuid4
 
 from .runtime import AgentRuntime, AssessmentState
-from ..targets import DomainTarget, IPAddressTarget, NetworkTarget, WebTarget
+from ..core import credentials
+from ..policy.approvals import APPROVAL_SECONDS, REQUEST_RISK, TEXT_VERSION, Approval
+from ..policy.engine import AssessmentContext
+from ..targets import (ArtifactTarget, AuthenticationTarget, BinaryTarget, CaptureTarget, CertificateTarget, ConfigTarget,
+                       DirectoryTarget, DockerTarget, DomainTarget, HostTarget, InterfaceTarget, IPAddressTarget, LogTarget,
+                       ManifestTarget, MemoryTarget, NetworkTarget, WebTarget)
+
+# Targets that name something on this machine, not a file.
+LOCAL_TARGETS = {"host": HostTarget, "docker": DockerTarget, "interface": InterfaceTarget, "auth": AuthenticationTarget}
+# Targets that name a file or directory. They are accepted only below the evidence directory.
+EVIDENCE_TARGETS = {"artifact": ArtifactTarget, "log": LogTarget, "config": ConfigTarget, "manifest": ManifestTarget,
+                    "certificate": CertificateTarget, "memory": MemoryTarget, "directory": DirectoryTarget, "pcap": CaptureTarget,
+                    "binary": BinaryTarget}
+
+
+_FIELDS = {"target_type", "identifier", "authorized_scope", "objective"}
+_OPTIONS = {"web": {"follow_redirects": (True, False), "page_code": ("off", "read", "change"), "isolated_test_environment": (True, False)},
+            "nmap": {"profile": ("discovery", "safe", "connect", "full_safe")}}
+_ANSWERS = {"preview_id", "approvals", "consents", "acknowledged"}
+_ASKING_CODES = {"approval_required", "consent_required", "acknowledgement_required"}
+MAXIMUM_OPEN_PREVIEWS = 64
 
 
 class RuntimeDashboardController:
@@ -40,16 +62,48 @@ class RuntimeDashboardController:
         self._reports: dict[tuple[str, str], Path] = {}
         self._closed = False
         self._close_complete = Event()
+        self._target_classes = dict(self._TARGETS)
+        self.evidence_root: Path | None = None
+        self.target_recorder = None
+        self._previews: dict[str, dict[str, Any]] = {}
 
-    def start(self, request: Mapping[str, Any]) -> str:
-        expected = {"target_type", "identifier", "authorized_scope", "objective"}
-        if not isinstance(request, Mapping) or set(request) != expected:
+    def enable_platform_targets(self, evidence_root: str | Path | None = None) -> None:
+        """Also accept local targets and, when a directory is given, evidence files below it."""
+        self._target_classes.update(LOCAL_TARGETS)
+        if evidence_root is not None:
+            root = Path(evidence_root).expanduser().resolve(strict=True)
+            if not root.is_dir():
+                raise ValueError("evidence directory must be an existing directory")
+            self.evidence_root = root
+            self._target_classes.update(EVIDENCE_TARGETS)
+
+    @property
+    def target_types(self) -> tuple[str, ...]:
+        return tuple(self._target_classes)
+
+    def _evidence_path(self, value: str) -> str:
+        """Resolve a path given relative to the evidence directory. Links that lead outside are refused."""
+        path = (self.evidence_root / value).resolve()
+        if not path.is_relative_to(self.evidence_root):
+            raise ValueError("the path is outside the configured evidence directory")
+        return str(path)
+
+    def can_report(self, assessment_id: str) -> bool:
+        """Whether this process still holds the results a report is built from."""
+        with self._lock:
+            future = self._futures.get(assessment_id)
+        return (self.report_output_dir is not None and future is not None and future.done() and not future.cancelled()
+                and future.exception() is None and future.result().record.state is AssessmentState.COMPLETED)
+
+    def _read_request(self, request: Mapping[str, Any], optional: set[str]):
+        """(target, identifier, scope, objective) from a request of the API. Raises ValueError for anything unexpected."""
+        if not isinstance(request, Mapping) or not _FIELDS <= set(request) <= _FIELDS | optional:
             raise ValueError("assessment request fields do not match the supported schema")
         target_type = request["target_type"]
         identifier = request["identifier"]
         scope = request["authorized_scope"]
         objective = request["objective"]
-        if not isinstance(target_type, str) or target_type not in self._TARGETS:
+        if not isinstance(target_type, str) or target_type not in self._target_classes:
             raise ValueError("target_type is unsupported")
         if not isinstance(identifier, str) or not identifier or len(identifier) > 2048:
             raise ValueError("identifier must be a nonempty bounded string")
@@ -58,16 +112,121 @@ class RuntimeDashboardController:
             raise ValueError("authorized_scope must be a bounded list of nonempty strings")
         if not isinstance(objective, str) or not objective.strip() or len(objective) > 2000:
             raise ValueError("objective must contain 1-2000 characters")
+        try:
+            credentials.require_no_secret(objective, "objective")
+            for item in (*scope, identifier.partition("?")[0]):
+                credentials.require_no_secret(item, "target or scope")
+        except credentials.CredentialMisplaced as exc:
+            raise ValueError(str(exc)) from None
+        options = self._read_options(request.get("options"))
+        if target_type in EVIDENCE_TARGETS:
+            identifier = self._evidence_path(identifier)
+            scope = [self._evidence_path(item) for item in scope]
+        target = self._target_classes[target_type](identifier, target_type, list(scope))
+        if options:
+            target.scanner_options = options
+        return target, identifier, scope, objective
+
+    @staticmethod
+    def _read_options(value) -> dict[str, dict[str, Any]]:
+        if value is None:
+            return {}
+        if not isinstance(value, Mapping):
+            raise ValueError("options must be an object")
+        for group, settings in value.items():
+            if group not in _OPTIONS or not isinstance(settings, Mapping):
+                raise ValueError("options contain an unsupported field")
+            for name, setting in settings.items():
+                if name not in _OPTIONS[group] or not any(setting is item or (isinstance(item, str) and setting == item) for item in _OPTIONS[group][name]):
+                    raise ValueError(f"option {group}.{name} has an unsupported value"[:120])
+        return {group: dict(settings) for group, settings in value.items() if settings}
+
+    def preview(self, request: Mapping[str, Any]) -> dict[str, Any]:
+        """What this assessment would run, what needs an answer, and who would receive what. Nothing is contacted."""
+        rules = self.runtime.operation_rules
+        if rules is None:
+            raise RuntimeError("this dashboard was built without operation rules")
+        target, _, scope, objective = self._read_request(request, {"options"})
+        target.validate()
+        preview_id = "preview-" + str(uuid4())
+        context = AssessmentContext(preview_id, target, tuple(target.authorized_scope))
+        operations, provider = [], None
+        try:
+            definitions = sorted(self.runtime.adapter.registry.definitions(), key=lambda item: item.tool_id)
+            for definition in definitions:
+                if target.target_type not in definition.supported_target_types:
+                    continue
+                for operation_id in sorted(definition.supported_operation_ids):
+                    decision = self.runtime.planner.policy_engine.evaluate(context, definition.tool_id, operation_id, "preview", parameters={})
+                    item = {"operation": f"{definition.tool_id}.{operation_id}", "tool_id": definition.tool_id, "name": definition.display_name,
+                            "status": "run" if decision.decision.value == "ALLOW" else "ask" if decision.reason_code in _ASKING_CODES else "not_possible",
+                            "reason_code": decision.reason_code, "reason": credentials.scrub(decision.explanation), "preview": None}
+                    if item["status"] != "not_possible":
+                        found = rules.evaluate(preview_id, definition.tool_id, operation_id, target)[2]
+                        item["preview"] = found.to_dict() if found is not None else None
+                    operations.append(item)
+            asked = getattr(self.runtime.planner, "provider", None)
+            if asked is not None:
+                from ..policy.operation_risk import describe_provider
+                provider = describe_provider(asked, target, authorization=rules.authorization(preview_id)).to_dict()
+        finally:
+            rules.forget(preview_id)
+        with self._lock:
+            now = monotonic()
+            self._previews = {key: item for key, item in self._previews.items() if now - item["created"] <= APPROVAL_SECONDS}
+            while len(self._previews) >= MAXIMUM_OPEN_PREVIEWS:
+                self._previews.pop(next(iter(self._previews)))
+            self._previews[preview_id] = {
+                "created": now, "request": self._fingerprint(request),
+                "digests": {item["operation"]: item["preview"]["digest"] for item in operations if item["preview"]},
+                "recipients": {recipient["name"] for item in (*(entry["preview"] for entry in operations), provider) if item for recipient in item["recipients"]},
+                "addresses": {item["preview"]["acknowledge"] for item in operations if item["preview"] and item["preview"]["acknowledge"]}}
+        return {"preview_id": preview_id, "expires_in_seconds": APPROVAL_SECONDS, "operations": operations, "ai_provider": provider,
+                "risk_text": REQUEST_RISK, "text_version": TEXT_VERSION, "audit_available": rules.audit is not None}
+
+    @staticmethod
+    def _fingerprint(request: Mapping[str, Any]) -> str:
+        return json.dumps({key: request.get(key) for key in (*sorted(_FIELDS), "options")}, sort_keys=True)
+
+    def _answers(self, request: Mapping[str, Any]):
+        """The authorization from a person's answers. They must belong to a preview of exactly this request, which works once."""
+        if not _ANSWERS & set(request):
+            return None
+        rules = self.runtime.operation_rules
+        if rules is None:
+            raise ValueError("this dashboard was built without operation rules")
+        values = {}
+        for name in ("approvals", "consents", "acknowledged"):
+            value = request.get(name, [])
+            if not isinstance(value, list) or len(value) > 128 or any(not isinstance(item, str) or len(item) > 2048 for item in value):
+                raise ValueError(f"{name} must be a list of strings")
+            values[name] = value
+        with self._lock:
+            preview = self._previews.get(request.get("preview_id")) if isinstance(request.get("preview_id"), str) else None
+            if preview is None or monotonic() - preview["created"] > APPROVAL_SECONDS:
+                raise ValueError("this preview has expired or was already used; look at the preview again")
+            if preview["request"] != self._fingerprint(request):
+                raise ValueError("the request differs from the preview that was shown; look at the preview again")
+            for name, shown in (("approvals", preview["digests"]), ("consents", preview["recipients"]), ("acknowledged", preview["addresses"])):
+                if any(item not in shown for item in values[name]):
+                    raise ValueError(f"{name} contain something that the preview did not show")
+            del self._previews[request["preview_id"]]
+        return rules.base.with_answers(approvals=[Approval(item, preview["digests"][item]) for item in values["approvals"]],
+                                       consents=values["consents"], acknowledged=values["acknowledged"])
+
+    def start(self, request: Mapping[str, Any]) -> str:
         with self._lock:
             if self._closed:
                 raise RuntimeError("dashboard controller is shutting down")
+        target, identifier, scope, objective = self._read_request(request, {"options"} | _ANSWERS)
         if not self._slots.acquire(blocking=False):
             raise RuntimeError("dashboard assessment capacity is full")
         assessment_id = "assessment-" + str(uuid4())
         try:
-            target_class = self._TARGETS[target_type]
-            target = target_class(identifier, target_type, list(scope))
-            prepared = self.runtime.prepare(target, objective, assessment_id)
+            authorization = self._answers(request)
+            if self.target_recorder is not None:
+                self.target_recorder(assessment_id, identifier, scope, objective)
+            prepared = self.runtime.prepare(target, objective, assessment_id, **({"authorization": authorization} if authorization else {}))
             with self._lock:
                 if self._closed:
                     self.runtime.lifecycle.request_cancellation(assessment_id)

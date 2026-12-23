@@ -1,0 +1,21 @@
+title: Shadow Copy Deletion
+id: 6a1f7f5e-6f0e-4f3f-9a39-6a5a0b1c1d02
+status: experimental
+description: Volume shadow copies were deleted, a step often taken before encrypting files.
+author: TreatMind
+tags:
+  - attack.impact
+  - attack.t1490
+logsource:
+  category: process_creation
+  product: windows
+detection:
+  selection:
+    CommandLine|contains|all:
+      - 'vssadmin'
+      - 'delete'
+      - 'shadows'
+  condition: selection
+falsepositives:
+  - Backup maintenance
+level: critical

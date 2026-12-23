@@ -1,5 +1,10 @@
 # Phase 14: User-Selected Execution Policy
 
+> **Now an internal part.** Programs use `SecurityEngine` or `create_runtime()`, which apply the operation rules to all tools (see
+> [Platform architecture](PLATFORM_ARCHITECTURE.md)). Passed to `create_runtime()`, a list of operations is a standing approval by the program's
+> author. It is recorded, replaces no consent, and hides no other tool. Only parts that are built by hand treat it as the complete list of what
+> may run. Without any policy they allow a short built-in list and give a warning.
+
 `ExecutionPolicyConfig` is the validated user configuration for the automatic
 capability set. `to_dict()` and strict `from_dict()` support JSON-compatible
 configuration without accepting scope, target, timeout, or classification

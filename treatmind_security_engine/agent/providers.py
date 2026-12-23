@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from typing import Any, Mapping, Protocol
+from urllib.parse import urlsplit
 
 from .models import TargetReference
 from .schemas import freeze_json_object, validate_identifier
@@ -135,6 +136,8 @@ PROVIDER_FAILURE_REASON_CODES = frozenset({
     "provider_unavailable", "provider_error", "provider_timeout", "invalid_provider_proposal",
     "provider_auth_failed", "provider_connection_failed", "provider_rate_limited",
     "provider_refused", "provider_busy",
+    # The provider was not contacted: nobody consented, no audit record was possible, or a secret would have been sent.
+    "provider_consent_required", "provider_audit_failed", "provider_secret_blocked",
 })
 
 
@@ -180,6 +183,45 @@ class ProviderResponseError(ProviderError):
     """The provider answered, but not with a schema-valid proposal."""
 
     reason_code = "invalid_provider_proposal"
+
+
+def guarded_http_client(sdk, timeout: float):
+    """(HTTP client, list for the permitted address), or (None, list) if the vendor's library offers no way to pass one.
+
+    Each finished request is checked before it is sent: only the permitted scheme, host and port, no redirect, and no
+    configured credential outside its own sign-in field.
+    """
+    permitted: list[str] = []
+    factory = getattr(sdk, "DefaultHttpxClient", None)
+    if factory is None:
+        return None, permitted
+
+    def check(request):
+        from ..core.credentials import CredentialMisplaced, check_request
+        address = urlsplit(str(request.url))
+        if not any((address.scheme, address.hostname, address.port) == (item.scheme, item.hostname, item.port) for item in map(urlsplit, permitted)):
+            raise CredentialMisplaced("The provider's library tried to contact another address.")
+        request.read()
+        check_request(request.method, str(request.url), request.headers.multi_items(), request.content)
+    return factory(timeout=timeout, follow_redirects=False, event_hooks={"request": [check]}), permitted
+
+
+def credential_was_stopped(exc: BaseException) -> bool:
+    """Whether ``check`` above is behind an exception that the vendor's library raised."""
+    from ..core.credentials import CredentialMisplaced
+    seen = set()
+    while exc is not None and id(exc) not in seen:
+        if isinstance(exc, CredentialMisplaced):
+            return True
+        seen.add(id(exc))
+        exc = exc.__cause__ or exc.__context__
+    return False
+
+
+def recipient_address(client, default: str) -> str:
+    """The address that this client really uses, for the preview and the consent."""
+    address = str(getattr(client, "base_url", "") or "")
+    return address if urlsplit(address).scheme in ("http", "https") and urlsplit(address).hostname else default
 
 
 class PlannerUnavailableError(RuntimeError):

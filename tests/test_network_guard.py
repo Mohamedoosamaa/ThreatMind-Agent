@@ -4,6 +4,7 @@ from __future__ import annotations
 import multiprocessing
 import os
 import socket
+import subprocess
 import threading
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
@@ -50,6 +51,21 @@ def test_external_udp_send_and_dns_resolution_are_blocked():
                      lambda: socket.gethostbyaddr("192.0.2.1")):
         with pytest.raises(_network_guard.ExternalNetworkBlocked):
             resolver()
+
+
+@pytest.mark.parametrize("target", ["192.0.2.0/24", "203.0.113.9", "2001:db8::1", "scanme.example.org"])
+def test_nmap_cannot_be_started_against_an_external_target(target):
+    _network_guard.clear_attempts()
+    with pytest.raises(_network_guard.ExternalNetworkBlocked):
+        subprocess.Popen(["nmap", "-oX", "-", target, "-sT", "-p", "80,443"])
+    assert any(target in item for item in _network_guard.attempts())
+
+
+def test_nmap_on_loopback_and_other_programs_are_not_refused():
+    _network_guard.clear_attempts()
+    for command in (["nmap", "-oX", "-", "127.0.0.1", "-p", "80"], ["/usr/bin/nmap", "-V"], ["echo", "192.0.2.1"], "nmap --top-ports 100 localhost"):
+        _network_guard._check_command(command)
+    assert _network_guard.attempts() == ()
 
 
 def test_swallowed_attempts_are_still_recorded():

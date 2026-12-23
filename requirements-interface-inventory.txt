@@ -1,2 +1,1 @@
-# Optional dependency for NetworkInterfaceScanner local interface inventory.
-netifaces>=0.11
+.[interface-inventory]

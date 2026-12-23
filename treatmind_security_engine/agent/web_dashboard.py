@@ -8,16 +8,18 @@ import json
 import os
 from pathlib import Path
 import secrets
+import signal
+import socket
 import sqlite3
 import sys
 from datetime import datetime
 from http.cookies import CookieError, SimpleCookie
-from threading import BoundedSemaphore, RLock
+from threading import BoundedSemaphore, RLock, Thread, current_thread, main_thread
 import time
 from typing import Any
 from urllib.parse import parse_qs, quote, unquote, urlencode, urlsplit
 
-from ..events.models import AgentEvent, EventType
+from ..events.models import AgentEvent, EventSeverity, EventType
 from ..policy.engine import ExecutionPolicyConfig
 from ..registry.capabilities import CapabilityService
 from .dashboard_control import RuntimeDashboardController
@@ -28,6 +30,16 @@ from .runtime import (SCHEMA_VERSION, AssessmentHistoryCursor, AssessmentPage, A
 from .schemas import thaw_json, validate_identifier
 
 
+# ``main`` attaches the platform service only to this controller; a substituted one gets the basic dashboard.
+_PLATFORM_CONTROLLER = RuntimeDashboardController
+
+
+def _action_name(path: str) -> str:
+    """The kind of a state-changing request, without its identifiers: ``assessments.cancel``."""
+    parts = path[len("/api/v1/"):].strip("/").split("/")
+    return ".".join((parts[0], parts[-1])) if len(parts) > 1 else parts[0] + ".start"
+
+
 def _unique_object(pairs):
     result = {}
     for key, value in pairs:
@@ -35,6 +47,16 @@ def _unique_object(pairs):
             raise ValueError("duplicate JSON fields are not permitted")
         result[key] = value
     return result
+
+
+def _parse_query(raw: str) -> dict[str, list[str]]:
+    """Strictly parse a query string, treating an absent query as no parameters.
+
+    ``parse_qs("", strict_parsing=True)`` raises ``ValueError`` on Python 3.10 but
+    returns ``{}`` on 3.11+, so every request without a query was answered 400 on
+    3.10. Malformed, non-empty queries are still rejected on every version.
+    """
+    return parse_qs(raw, strict_parsing=True) if raw else {}
 
 
 class SQLiteAssessmentReader:
@@ -192,6 +214,16 @@ class SQLiteAssessmentReader:
             self._connection.close()
 
 
+_FRONTEND_ASSETS = {
+    "index.html": ("text/html; charset=utf-8", "index.html"),
+    "styles.css": ("text/css; charset=utf-8", "styles.css"),
+    "icon.svg": ("image/svg+xml", "icon.svg"),
+    **{name: ("text/javascript; charset=utf-8", name) for name in (
+        "app.js", "core.js", "charts.js", "live.js", "pages-overview.js", "pages-tools.js", "pages-assessments.js",
+        "pages-results.js", "pages-events.js", "pages-system.js", "preview.js")},
+}
+
+
 class _DashboardHTTPServer(ThreadingHTTPServer):
     daemon_threads = False
     block_on_close = True
@@ -200,11 +232,20 @@ class _DashboardHTTPServer(ThreadingHTTPServer):
     login_challenge_lifetime_seconds = 5 * 60
     maximum_sessions = 256
     maximum_login_challenges = 1024
+    maximum_event_streams = 16
 
     def __init__(self, address, handler, reader: SQLiteAssessmentReader,
                  controller: RuntimeDashboardController | None = None,
-                 capability_service: CapabilityService | None = None):
+                 capability_service: CapabilityService | None = None, platform=None):
         self.reader = reader
+        self.platform = platform
+        self.api = None
+        if platform is not None:
+            from .platform_api import PlatformAPI
+            self.api = PlatformAPI(platform)
+        self.event_stream_slots = BoundedSemaphore(self.maximum_event_streams)
+        self.live_streams = 0
+        self.open_connections = set()
         self.stream_slots = BoundedSemaphore(8)
         self.controller = controller
         self.capability_service = capability_service
@@ -212,16 +253,42 @@ class _DashboardHTTPServer(ThreadingHTTPServer):
         self.sessions: dict[str, dict[str, Any]] = {}
         self.login_challenges: dict[str, dict[str, Any]] = {}
         super().__init__(address, handler)
+        if platform is not None:
+            platform.attach_server(self)
+
+    def process_request(self, request, client_address):
+        with self.auth_lock:
+            self.open_connections.add(request)
+        super().process_request(request, client_address)
+
+    def shutdown_request(self, request):
+        with self.auth_lock:
+            self.open_connections.discard(request)
+        super().shutdown_request(request)
 
     def server_close(self):
         try:
+            if self.platform is not None:
+                self.platform.stop_streams()  # connection threads are joined below, so open streams must end first
+            # A client that has sent nothing yet would keep its thread waiting for ever. Answers in progress continue.
+            with self.auth_lock:
+                waiting = tuple(self.open_connections)
+            for connection in waiting:
+                try:
+                    connection.shutdown(socket.SHUT_RD)
+                except OSError:
+                    pass  # closed in the meantime
             super().server_close()
         finally:
             try:
                 if self.controller is not None:
                     self.controller.close()
             finally:
-                self.reader.close()
+                try:
+                    if self.platform is not None:
+                        self.platform.close()
+                finally:
+                    self.reader.close()
 
 
 _STYLE = ("*{box-sizing:border-box}body{margin:0;background:#07111f;color:#e7eef8;font:14px/1.5 Segoe UI,system-ui,sans-serif}"
@@ -246,8 +313,8 @@ _STYLE = ("*{box-sizing:border-box}body{margin:0;background:#07111f;color:#e7eef
           ".UNKNOWN{background:#252b35;color:#c4ccd7}.cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:.75rem;margin:.6rem 0 1rem}"
           ".card{background:#0b192a;border:1px solid #1d3047;border-radius:.75rem;padding:.85rem 1rem;min-width:0}"
           ".card b{display:block;font-size:1.45rem;color:#f2f7ff}.card span{color:#8ca2ba;font-size:.8rem}"
-          ".error{color:#ffabb5;font-weight:650}.sidebar form{margin-top:auto}.sidebar button,.main button{font:inherit;color:#dce9f7;background:#11243a;border:1px solid #29415b;border-radius:.5rem;padding:.5rem .75rem;cursor:pointer}"
-          ".sidebar button:hover,.main button:hover{border-color:#37b9e8}.login-card{max-width:28rem;margin:10vh auto;background:#0b192a;border:1px solid #1d3047;border-radius:1rem;padding:1.5rem}"
+          ".error{color:#ffabb5;font-weight:650}.sidebar form{margin-top:auto}.sidebar button,.main button,.login-card button{font:inherit;color:#dce9f7;background:#11243a;border:1px solid #29415b;border-radius:.5rem;padding:.5rem .75rem;cursor:pointer}"
+          ".sidebar button:hover,.main button:hover,.login-card button:hover{border-color:#37b9e8}.login-card{max-width:28rem;margin:10vh auto;background:#0b192a;border:1px solid #1d3047;border-radius:1rem;padding:1.5rem}"
           ".login-card input{display:block;width:100%;margin:.4rem 0 1rem;background:#07111f;color:#fff;border:1px solid #29415b;border-radius:.5rem;padding:.7rem}"
           "@media(max-width:760px){.layout{grid-template-columns:1fr}.sidebar{position:static;border-right:0;border-bottom:1px solid #1d3047;padding:.8rem}.side-nav{display:flex;overflow:auto}.side-label{display:none}.sidebar form{margin:0 0 0 auto}.main{padding:1rem}.topbar{margin-bottom:1rem}table{display:block;overflow:auto;white-space:nowrap}}")
 
@@ -438,7 +505,7 @@ def create_dashboard_server(database: str | Path, *, host: str = "127.0.0.1", po
                             access_token: str | None = None,
                             local_filesystem_confirmed: bool = False,
                             control_service: RuntimeDashboardController | None = None,
-                            capability_service: CapabilityService | None = None):
+                            capability_service: CapabilityService | None = None, platform=None):
     if host not in {"127.0.0.1", "::1", "localhost"}:
         raise ValueError("web dashboard may bind only to loopback")
     if isinstance(port, bool) or not isinstance(port, int) or not 0 <= port <= 65535:
@@ -450,7 +517,14 @@ def create_dashboard_server(database: str | Path, *, host: str = "127.0.0.1", po
         raise TypeError("control_service must be a RuntimeDashboardController or None")
     if capability_service is not None and not isinstance(capability_service, CapabilityService):
         raise TypeError("capability_service must be a CapabilityService or None")
+    if platform is not None:
+        from .platform_service import PlatformService
+        if not isinstance(platform, PlatformService):
+            raise TypeError("platform must be a PlatformService or None")
     reader = SQLiteAssessmentReader(database, local_filesystem_confirmed=local_filesystem_confirmed)
+    if platform is not None and platform.database != reader.database:
+        reader.close()
+        raise ValueError("dashboard reader and platform service must use the same database")
     if (control_service is not None and
             Path(control_service.runtime.repository.database).resolve() != reader.database):
         reader.close()
@@ -617,6 +691,7 @@ def create_dashboard_server(database: str | Path, *, host: str = "127.0.0.1", po
             supplied_token = form["token"][0]
             token_matches = hmac.compare_digest(supplied_token.encode("utf-8"), access_token.encode("ascii"))
             if not 32 <= len(supplied_token) <= 256 or not supplied_token.isascii() or not token_matches:
+                self._report("auth.login_failed", "REJECTED", EventSeverity.WARNING)
                 self._new_login_challenge(invalid=True)
                 return
             now = time.monotonic()
@@ -637,8 +712,11 @@ def create_dashboard_server(database: str | Path, *, host: str = "127.0.0.1", po
             session_cookie = (f"treatmind_session={session_id}; HttpOnly; SameSite=Strict; Path=/; "
                               f"Max-Age={self.server.session_lifetime_seconds}")
             clear_login_cookie = "treatmind_login=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0"
+            self._report("auth.login_succeeded", "ACCEPTED")
+            # The console needs the platform service; without it the basic pages remain the entry point.
+            landing = "/app/" if self.server.platform is not None else "/"
             self._send(303, b"", "text/plain; charset=utf-8",
-                       (("Location", "/"), ("Set-Cookie", session_cookie),
+                       (("Location", landing), ("Set-Cookie", session_cookie),
                         ("Set-Cookie", clear_login_cookie)))
 
         def _logout(self) -> None:
@@ -667,9 +745,116 @@ def create_dashboard_server(database: str | Path, *, host: str = "127.0.0.1", po
             with self.server.auth_lock:
                 if session_id:
                     self.server.sessions.pop(session_id, None)
+            self._report("auth.logout", "ACCEPTED")
             clear_cookie = "treatmind_session=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0"
             self._send(303, b"", "text/plain; charset=utf-8",
                        (("Location", "/login"), ("Set-Cookie", clear_cookie)))
+
+        def _report(self, event_type: str, status: str, severity: EventSeverity = EventSeverity.INFO, **payload) -> None:
+            if self.server.platform is not None:
+                if event_type == "api.request_failed":
+                    self.server.platform.request_failures.append(time.monotonic())
+                self.server.platform.publish_limited(event_type, "dashboard.server", status=status, severity=severity,
+                                                     payload=payload)
+
+        def _session_valid(self) -> bool:
+            """Whether the session that opened a long-lived response still exists."""
+            if self._auth_kind == "bearer":
+                return True
+            with self.server.auth_lock:
+                session = self.server.sessions.get(self._cookie("treatmind_session") or "")
+                return session is self._auth_session and session["expires_at"] > time.monotonic()
+
+        def _platform_get(self, parsed) -> None:
+            from .platform_api import ApiError, PREFIX, stream_events
+            api = self.server.api
+            if parsed.path == PREFIX + "session":
+                self._json(200, {"csrf_token": self._auth_session["csrf_token"] if self._auth_kind == "session" else None,
+                                 "platform": api is not None,
+                                 "expires_in_seconds": (max(0, round(self._auth_session["expires_at"] - time.monotonic()))
+                                                        if self._auth_kind == "session" else None)})
+                return
+            if api is None:
+                self._json(503, {"error": "The platform service is not configured for this dashboard."})
+                return
+            try:
+                values = _parse_query(parsed.query)
+                if parsed.path == PREFIX + "events/stream":
+                    if not self.server.event_stream_slots.acquire(blocking=False):
+                        raise ApiError(503, "Too many live connections are open. Close another dashboard tab.")
+                    try:
+                        with self.server.auth_lock:
+                            self.server.live_streams += 1
+                        stream_events(self, api, values, self._session_valid)
+                    finally:
+                        with self.server.auth_lock:
+                            self.server.live_streams -= 1
+                        self.server.event_stream_slots.release()
+                    return
+                report = parsed.path[len(PREFIX):].split("/")
+                if len(report) == 4 and report[0] == "assessments" and report[2] == "reports":
+                    self._download_report(report[1], report[3])
+                    return
+                self._json(200, api.get(parsed.path, values))
+            except ApiError as exc:
+                self._json(exc.status, {"error": exc.message})
+            except ValueError:
+                self._json(400, {"error": "The request is not valid."})
+            except (BrokenPipeError, ConnectionResetError):
+                return
+            except Exception as exc:
+                self._report("api.request_failed", "FAILED", EventSeverity.ERROR, error_type=type(exc).__name__,
+                             endpoint=parsed.path[:120])
+                self._json(500, {"error": "The dashboard could not complete this request."})
+
+        def _download_report(self, assessment_id: str, report_format: str) -> None:
+            from .platform_api import ApiError
+            if self.server.controller is None:
+                raise ApiError(503, "Reports are not available on a read-only dashboard.")
+            validate_identifier(assessment_id, "assessment_id")
+            if report_format not in ("json", "html", "csv", "pdf"):
+                raise ApiError(404, "There is no such report format.")
+            try:
+                content_type, content = self.server.controller.report_bytes(assessment_id, report_format)
+            except KeyError:
+                raise ApiError(404, "This report has not been generated, or its file was removed.") from None
+            except RuntimeError:
+                raise ApiError(409, "The report file no longer matches its recorded hash, so it was not sent.") from None
+            self._send(200, content, content_type,
+                       (("Content-Disposition", f'attachment; filename="{assessment_id}.{report_format}"'),))
+
+        def _platform_post(self, parsed) -> None:
+            from .platform_api import ApiError
+            try:
+                if self.server.api is None:
+                    raise ApiError(503, "The platform service is not configured for this dashboard.")
+                raw_length = self.headers.get("Content-Length", "0")
+                if not raw_length.isascii() or not raw_length.isdigit() or len(raw_length) > 5 or int(raw_length) > 32768:
+                    raise ApiError(413, "The request is too large.")
+                if parsed.query:
+                    raise ApiError(400, "Unsupported query parameter.")
+                if self.headers.get_content_type().casefold() != "application/json":
+                    raise ApiError(415, "The request must be JSON.")
+                raw = self.rfile.read(int(raw_length))
+                try:
+                    body = json.loads(raw.decode("utf-8"), object_pairs_hook=_unique_object) if raw else {}
+                except ValueError:
+                    raise ApiError(400, "The request is not valid JSON.") from None
+                status, value = self.server.api.post(parsed.path, body)
+                assessment_id = value.get("assessment_id") if isinstance(value, dict) else None
+                self.server.platform.publish("api.action_accepted", "dashboard.server", status="ACCEPTED", assessment_id=assessment_id,
+                                             payload={"action": _action_name(parsed.path), "http_status": status})
+                self._json(status, value)
+            except ApiError as exc:
+                self._report("api.request_rejected", "REJECTED", EventSeverity.WARNING, endpoint=parsed.path[:120],
+                             http_status=exc.status, reason=exc.message[:300])
+                self._json(exc.status, {"error": exc.message})
+            except (BrokenPipeError, ConnectionResetError):
+                return
+            except Exception as exc:
+                self._report("api.request_failed", "FAILED", EventSeverity.ERROR, error_type=type(exc).__name__,
+                             endpoint=parsed.path[:120])
+                self._json(500, {"error": "The dashboard could not complete this request."})
 
         def _planning_settings(self) -> dict[str, Any] | None:
             controller = self.server.controller
@@ -703,17 +888,16 @@ def create_dashboard_server(database: str | Path, *, host: str = "127.0.0.1", po
             if not self._authorized():
                 return
             parsed = urlsplit(self.path)
+            if parsed.path.startswith("/api/v1/"):
+                self._platform_get(parsed)
+                return
             try:
                 if parsed.path == "/app":
                     self._send(303, b"", "text/plain; charset=utf-8", (("Location", "/app/"),))
                     return
                 if parsed.path.startswith("/app/"):
                     asset_name = unquote(parsed.path[len("/app/"):]) or "index.html"
-                    assets = {
-                        "index.html": ("text/html; charset=utf-8", "index.html"),
-                        "app.js": ("text/javascript; charset=utf-8", "app.js"),
-                        "styles.css": ("text/css; charset=utf-8", "styles.css"),
-                    }
+                    assets = _FRONTEND_ASSETS
                     if asset_name not in assets or parsed.query:
                         self._json(404, {"error": "not found"})
                         return
@@ -727,7 +911,7 @@ def create_dashboard_server(database: str | Path, *, host: str = "127.0.0.1", po
                     self._send(200, body, content_type)
                     return
                 if parsed.path == "/api/assessments":
-                    query = parse_qs(parsed.query, strict_parsing=True)
+                    query = _parse_query(parsed.query)
                     allowed = {"limit", "before_created_at", "before_assessment_id", "state"}
                     if set(query) - allowed:
                         self._json(400, {"error": "unsupported query parameter"})
@@ -790,7 +974,7 @@ def create_dashboard_server(database: str | Path, *, host: str = "127.0.0.1", po
                         return
                 if parsed.path.startswith("/api/assessments/") and parsed.path.endswith("/events"):
                     assessment_id = parsed.path[len("/api/assessments/"):-len("/events")].strip("/")
-                    query = parse_qs(parsed.query, strict_parsing=True)
+                    query = _parse_query(parsed.query)
                     if set(query) - {"from", "limit"}:
                         self._json(400, {"error": "unsupported query parameter"})
                         return
@@ -808,7 +992,7 @@ def create_dashboard_server(database: str | Path, *, host: str = "127.0.0.1", po
                     return
                 if parsed.path.startswith("/api/assessments/") and parsed.path.endswith("/report"):
                     assessment_id = parsed.path[len("/api/assessments/"):-len("/report")].strip("/")
-                    query = parse_qs(parsed.query, strict_parsing=True)
+                    query = _parse_query(parsed.query)
                     if set(query) - {"format"}:
                         self._json(400, {"error": "unsupported query parameter"})
                         return
@@ -825,7 +1009,7 @@ def create_dashboard_server(database: str | Path, *, host: str = "127.0.0.1", po
                     reader.get_assessment(assessment_id)
                     last_event_id = self.headers.get("Last-Event-ID")
                     cursor = int(last_event_id) + 1 if last_event_id is not None else int(
-                        parse_qs(parsed.query, strict_parsing=True).get("from", ["0"])[0])
+                        _parse_query(parsed.query).get("from", ["0"])[0])
                     if cursor < 0:
                         raise ValueError("event cursor must not be negative")
                     if not self.server.stream_slots.acquire(blocking=False):
@@ -859,7 +1043,7 @@ def create_dashboard_server(database: str | Path, *, host: str = "127.0.0.1", po
                         self.server.stream_slots.release()
                     return
                 if parsed.path == "/":
-                    query = parse_qs(parsed.query, strict_parsing=True) if parsed.query else {}
+                    query = _parse_query(parsed.query)
                     if set(query) - {"before_created_at", "before_assessment_id"}:
                         self._json(400, {"error": "unsupported query parameter"})
                         return
@@ -959,6 +1143,9 @@ def create_dashboard_server(database: str | Path, *, host: str = "127.0.0.1", po
                 if not hmac.compare_digest(supplied_csrf, self._auth_session["csrf_token"]):
                     self._json(403, {"error": "state-changing request rejected"})
                     return
+            if urlsplit(self.path).path.startswith("/api/v1/"):
+                self._platform_post(urlsplit(self.path))
+                return
             if urlsplit(self.path).path == "/api/capabilities/refresh":
                 self._refresh_capabilities()
                 return
@@ -1046,7 +1233,7 @@ def create_dashboard_server(database: str | Path, *, host: str = "127.0.0.1", po
             return
 
     try:
-        return _DashboardHTTPServer((host, port), Handler, reader, control_service, capability_service)
+        return _DashboardHTTPServer((host, port), Handler, reader, control_service, capability_service, platform)
     except Exception:
         reader.close()
         raise
@@ -1086,7 +1273,7 @@ def build_planner_from_environment(registry, environ=None, *,
 def main(argv: list[str] | None = None) -> int:
     import argparse
     parser = argparse.ArgumentParser(description="Authenticated loopback TreatMind dashboard")
-    parser.add_argument("--database", required=True, help="existing local SQLite runtime database")
+    parser.add_argument("--database", required=True, help="local SQLite runtime database; created when it does not exist")
     parser.add_argument("--host", default="127.0.0.1", choices=("127.0.0.1", "::1", "localhost"))
     parser.add_argument("--port", default=8765, type=int)
     parser.add_argument("--report-directory", default="./reports",
@@ -1096,58 +1283,116 @@ def main(argv: list[str] | None = None) -> int:
                     help="confirm a local filesystem when the host cannot identify it")
 
     parser.add_argument("--enable-nmap", action="store_true",
-                    help="explicitly enable the restricted Nmap scan operation")
-    
+                    help="standing approval for Nmap scans; the same as --enable-operation nmap.scan_network")
+    parser.add_argument("--enable-operation", action="append", default=[], metavar="TOOL.OPERATION",
+                    help="standing approval for one operation, for example nmap.scan_network; it runs without a question "
+                         "in every assessment. It replaces no consent and no acknowledged request; repeat for more")
+    parser.add_argument("--standing-consent", action="append", default=[], metavar="RECIPIENT",
+                    help="consent in advance to send data to one recipient, for example api.shodan.io; repeat for more")
+    parser.add_argument("--own-service", action="append", default=[], metavar="HOST",
+                    help="mark a service, DNS server or proxy as your own; it is still shown and recorded; repeat for more")
+    parser.add_argument("--evidence-directory",
+                    help="directory whose files may be assessed (logs, captures, binaries, configuration)")
+    parser.add_argument("--allow-external-verification", action="store_true",
+                    help="allow tool tests that contact an external service")
+    parser.add_argument("--event-retention-days", type=int, default=30, help="days to keep the live event log (default 30)")
+    parser.add_argument("--maximum-events", type=int, default=100_000, help="events to keep in the live event log (default 100000)")
     args = parser.parse_args(argv)
     token = os.environ.get("TREATMIND_DASHBOARD_TOKEN")
     if not isinstance(token, str) or not 32 <= len(token) <= 256 or not token.isascii():
         print("Dashboard configuration error: TREATMIND_DASHBOARD_TOKEN must contain 32-256 ASCII characters",
               file=sys.stderr)
         return 2
-    repository = controller = server = None
+    repository = controller = server = platform = audit = None
     try:
         from .dashboard_control import RuntimeDashboardController
         from .engine_adapter import EngineAdapter
         from .runtime import AgentRuntime, AssessmentLifecycleManager, EventBus, SQLiteAssessmentRepository
         from ..engine import SecurityEngine
         from ..registry.availability import ToolAvailabilityInspector
-        from ..registry.service import build_default_tool_registry
+        from ..cli import own_services
+        from ..core.credentials import protect_logs
+        from ..policy.approvals import Authorization
+        from ..policy.audit import CHECKPOINT_ENV, AuditError, AuditLog
+        from ..policy.operation_risk import OperationRules
+        from ..registry.platform_catalog import build_platform_tool_registry, platform_probes
+        from .platform_service import PlatformService
 
+        protect_logs()
         repository = SQLiteAssessmentRepository(args.database,
                                                 local_filesystem_confirmed=args.confirm_local_filesystem)
         event_bus = EventBus(repository)
         lifecycle = AssessmentLifecycleManager(event_bus)
-        registry = build_default_tool_registry(ToolAvailabilityInspector(cache_ttl_seconds=30.0))
-        execution_policy = ExecutionPolicyConfig(
-            enabled_operations=(("nmap", "scan_network"),)
-        ) if args.enable_nmap else ExecutionPolicyConfig()
-        
+        registry = build_platform_tool_registry(ToolAvailabilityInspector(platform_probes(), cache_ttl_seconds=30.0))
+        # Every tool is offered. The rules decide by what an operation does; the named ones have a standing approval.
+        requested = [tuple(item.partition(".")[::2]) for item in args.enable_operation]
+        if args.enable_nmap:
+            requested.append(("nmap", "scan_network"))
+        requested = tuple(dict.fromkeys(requested))
+        try:
+            audit = AuditLog(args.database, checkpoint_file=os.environ.get(CHECKPOINT_ENV) or None)
+        except AuditError as exc:
+            print(f"No audit records: {exc} Operations that need approval or consent are not offered.", file=sys.stderr)
+        rules = OperationRules(audit, Authorization(actor="dashboard operator", standing=[".".join(item) for item in requested],
+                                                    standing_consents=args.standing_consent, own_services=own_services(args.own_service)),
+                               entry_point="dashboard")
+        execution_policy = ExecutionPolicyConfig(enabled_operations=requested, operation_rules=rules)
+
         planner = build_planner_from_environment(registry, execution_policy=execution_policy)
         adapter = EngineAdapter(registry, SecurityEngine(), execution_policy=execution_policy)
         runtime = AgentRuntime(lifecycle, planner, adapter)
         controller = RuntimeDashboardController(runtime, report_output_dir=args.report_directory)
+        if isinstance(controller, _PLATFORM_CONTROLLER):
+            controller.enable_platform_targets(args.evidence_directory)
+            platform = PlatformService(args.database, registry, execution_policy, controller=controller,
+                                       maximum_events=args.maximum_events, retention_days=args.event_retention_days,
+                                       allow_external_verification=args.allow_external_verification)
+            controller.target_recorder = platform.store.record_target
+            platform.start()
         server = create_dashboard_server(args.database, host=args.host, port=args.port,
                                          access_token=token,
                                          local_filesystem_confirmed=args.confirm_local_filesystem,
                                          control_service=controller,
-                                         capability_service=CapabilityService(registry))
+                                         capability_service=CapabilityService(registry), platform=platform)
     except (OSError, RuntimeError, sqlite3.Error, TypeError, ValueError) as exc:
         print(f"Dashboard configuration error: {exc}", file=sys.stderr)
         if controller is not None:
             controller.close()
+        if platform is not None:
+            platform.close()
+        if audit is not None:
+            audit.close()
         if repository is not None:
             repository.close()
         return 2
+    def stop(_signal, _frame):
+        # An exception here could interrupt the server while it starts a connection thread. ``shutdown``
+        # ends the loop between two requests; it must run in another thread because it waits for the loop.
+        Thread(target=server.shutdown, daemon=True).start()
+
+    # A service manager stops the process with SIGTERM, a person with Ctrl+C. Both end streams and tools cleanly.
+    previous_handlers = {}
+    if current_thread() is main_thread():
+        previous_handlers[signal.SIGTERM] = signal.signal(signal.SIGTERM, stop)
+        # Background processes often ignore Ctrl+C on purpose, so only Python's own handler is replaced.
+        if signal.getsignal(signal.SIGINT) is signal.default_int_handler:
+            previous_handlers[signal.SIGINT] = signal.signal(signal.SIGINT, stop)
     try:
         print(f"TreatMind dashboard listening at http://{args.host}:{server.server_port}/")
         server.serve_forever()
     except KeyboardInterrupt:
         return 0
     finally:
+        # Restored before closing, so that further signals have their usual effect during the shutdown.
+        for number, handler in previous_handlers.items():
+            if handler is not None:
+                signal.signal(number, handler)
         if server is not None:
             server.server_close()
         elif controller is not None:
             controller.close()
+        if audit is not None:
+            audit.close()
         if repository is not None:
             repository.close()
 

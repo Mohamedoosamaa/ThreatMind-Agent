@@ -50,4 +50,8 @@ product capabilities called Phases 6–10 refer to existing scanner features.
 
 ## Current next action
 
+The platform work from the later project brief is in progress. Its Phases 9 to 14 were never received and are not the phases with
+those numbers in this file: see [Requirements status](REQUIREMENTS_STATUS.md), [Audit and roadmap](AUDIT_AND_ROADMAP.md), [Platform architecture](PLATFORM_ARCHITECTURE.md) and
+[Tool status report](TOOL_STATUS_REPORT.md). The numbers below are from earlier phases.
+
 Phase 26 (audit remediation) is complete; see `PHASE26_REMEDIATION_REPORT.md` and `../CHANGELOG.md`. Phase 26 verification: 428 passed / 1 skipped with optional dependencies; 373 passed / 48 skipped without them; packaging 51/51 on Python 3.11–3.13. Earlier: `PHASE25_CAPABILITY_AWARENESS_FALLBACK.md`, `PHASE24_FINAL_AUDIT.md`.

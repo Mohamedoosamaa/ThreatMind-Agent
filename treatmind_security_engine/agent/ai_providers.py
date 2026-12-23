@@ -31,8 +31,9 @@ from typing import Any, Mapping
 
 from .providers import (PlanProposal, PlanningRequest, ProviderAuthenticationError, ProviderConnectionError,
                         ProviderError, ProviderRateLimitedError, ProviderRefusedError, ProviderResponseError,
-                        ProviderTimeoutError)
+                        ProviderTimeoutError, credential_was_stopped, guarded_http_client, recipient_address)
 
+VENDOR_ADDRESS = "https://api.anthropic.com"
 DEFAULT_CLAUDE_MODEL = "claude-opus-5-5"
 SERVER_SIDE_FALLBACK_BETA = "server-side-fallback-2026-07-01"
 _EFFORTS = frozenset({"low", "medium", "high", "xhigh", "max"})
@@ -107,6 +108,8 @@ def classify_provider_exception(exc: BaseException) -> ProviderError:
     """Map an SDK or transport exception to a secret-free ``ProviderError``."""
     if isinstance(exc, ProviderError):
         return exc
+    if credential_was_stopped(exc):
+        return ProviderError("provider_secret_blocked")
     anthropic = _sdk()
     if anthropic is not None:
         # APITimeoutError subclasses APIConnectionError, so it is checked first.
@@ -165,9 +168,16 @@ class ClaudePlannerProvider:
                                    "(pip install 'treatmind-security-engine[ai]')")
             # The SDK enforces the per-request network timeout and bounded retries;
             # credentials come from the SDK's own resolution, never from this module.
-            client = anthropic.Anthropic(timeout=float(self.config.request_timeout_seconds),
-                                         max_retries=self.config.max_retries)
+            http_client, permitted = guarded_http_client(anthropic, float(self.config.request_timeout_seconds))
+            client = anthropic.Anthropic(timeout=float(self.config.request_timeout_seconds), max_retries=self.config.max_retries,
+                                         **({"http_client": http_client} if http_client is not None else {}))
+            permitted.append(recipient_address(client, VENDOR_ADDRESS))
         self._client = client
+
+    @property
+    def recipient_url(self) -> str:
+        """The address in use. ``ANTHROPIC_BASE_URL`` can change it, and another host needs its own consent."""
+        return recipient_address(self._client, VENDOR_ADDRESS)
 
     def describe(self) -> dict[str, Any]:
         """Secret-free status for dashboards and events."""

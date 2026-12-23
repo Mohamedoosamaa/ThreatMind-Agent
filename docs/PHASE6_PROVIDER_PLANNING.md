@@ -1,5 +1,12 @@
 # Phase 6: Optional Provider-Assisted Planning
 
+> **What a provider receives, and when.** A request needs consent for the provider's address in this assessment, and an audit record before it is sent. The
+> preview shows the real address, also when `ANTHROPIC_BASE_URL` changes it. The provider receives fixed instructions, the assessment ID, the objective, the authorized
+> scope, the target type and internal ID, the names of the candidate tools, and the vendor library's own headers (operating system, processor type, library version).
+> Each finished request is checked: only this address, no redirect, and no credential outside its own sign-in field. An objective or scope that looks like it contains a
+> secret is not sent. The headers with OpenAI account identifiers are removed for SovereignEG. A secret in an unknown format can still pass the filter.
+> New reason codes: `provider_consent_required`, `provider_audit_failed`, `provider_secret_blocked`.
+
 ## Status
 
 Implemented as an optional provider contract and constrained planner adapter,

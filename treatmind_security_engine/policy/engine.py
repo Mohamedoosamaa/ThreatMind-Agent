@@ -3,7 +3,8 @@ from __future__ import annotations
 
 import hashlib
 import json
-from dataclasses import dataclass
+import warnings
+from dataclasses import dataclass, field
 from enum import Enum
 from typing import Any, Mapping
 
@@ -57,6 +58,8 @@ def scope_digest(scope: tuple[str, ...]) -> str:
 class ExecutionPolicyConfig:
     """User-selected automatic operation capabilities; not approval evidence.
 
+    An internal part, see ``PolicyEngine``. At a supported entry point an explicit list is a standing approval.
+
     Omitted operations use the conservative default of reviewed SAFE_READ_ONLY
     operations. Explicitly listing a reviewed RESTRICTED operation enables that
     capability for automatic execution without changing its classification.
@@ -65,8 +68,15 @@ class ExecutionPolicyConfig:
     """
     enabled_operations: tuple[tuple[str, str], ...] | None = None
     mode: RequestedExecutionMode = RequestedExecutionMode.AUTOMATIC
+    # ``operation_risk.OperationRules``. With it, an operation is decided by what it does and no list applies.
+    # Planner and adapter receive the same configuration, so they always use the same rules.
+    operation_rules: Any = field(default=None, compare=False, repr=False)
 
     def __post_init__(self):
+        if self.operation_rules is not None:
+            from .operation_risk import OperationRules
+            if not isinstance(self.operation_rules, OperationRules):
+                raise TypeError("operation_rules must be OperationRules")
         if self.mode is not RequestedExecutionMode.AUTOMATIC:
             raise ValueError("only AUTOMATIC execution mode is currently supported")
         requested = default_safe_execution_operations() if self.enabled_operations is None else self.enabled_operations
@@ -119,8 +129,15 @@ class ExecutionPolicyConfig:
         return cls(tuple(operations), mode)
 
 
+_NO_POLICY = ("No policy was named. This internal part allows only its built-in list. Use create_runtime() or SecurityEngine.")
+
+
 class PolicyEngine:
-    """Evaluates one registered operation. It does not execute tools or approve restricted work."""
+    """Evaluates one registered operation. It does not execute tools or approve restricted work.
+
+    An internal part. Programs use ``SecurityEngine`` or ``create_runtime()``, which apply the operation rules to all
+    tools. Built by hand without ``execution_policy``, it allows only a short built-in list.
+    """
 
     POLICY_VERSION = "1.0"
 
@@ -137,12 +154,19 @@ class PolicyEngine:
         self.registry = registry
         if execution_policy is not None and not isinstance(execution_policy, ExecutionPolicyConfig):
             raise TypeError("execution_policy must be an ExecutionPolicyConfig")
+        if execution_policy is None:
+            warnings.warn(_NO_POLICY, stacklevel=2)
         self._execution_policy = execution_policy or ExecutionPolicyConfig()
 
     @property
     def execution_policy(self) -> ExecutionPolicyConfig:
         """The immutable user-selected capability set currently in force."""
         return self._execution_policy
+
+    @property
+    def operation_rules(self):
+        """The operation rules in force, or None for an internal part with its own list."""
+        return self._execution_policy.operation_rules
 
     def evaluate(self, context: AssessmentContext, tool_id: str, operation_id: str, step_id: str,
                  *, mode: RequestedExecutionMode = RequestedExecutionMode.AUTOMATIC,
@@ -212,7 +236,8 @@ class PolicyEngine:
         if definition.safety_classification is SafetyClassification.PROHIBITED:
             return decision(PolicyDecisionType.DENY, "operation_prohibited", "Prohibited operations cannot execute.", definition)
         active_policy = self._execution_policy
-        if not active_policy.permits(tool_id, operation_id):
+        rules = self.operation_rules
+        if rules is None and not active_policy.permits(tool_id, operation_id):
             return decision(PolicyDecisionType.DENY, "operation_not_enabled", "This registered operation is not enabled by the active user execution policy.", definition)
 
         availability = self.registry.availability(tool_id)
@@ -223,7 +248,8 @@ class PolicyEngine:
         # Inspector callbacks may mutate the registry through a closure. Re-read
         # the binding after the callback and fail closed on any metadata change.
         current = self.registry.get(tool_id)
-        if self._execution_policy is not active_policy or not active_policy.permits(tool_id, operation_id):
+        if self._execution_policy is not active_policy or (
+                rules is None and not active_policy.permits(tool_id, operation_id)):
             return decision(PolicyDecisionType.DENY, "execution_policy_changed", "Active user execution policy changed during evaluation.", current)
         if not self._definition_matches_trusted(tool_id, current, trusted):
             return decision(PolicyDecisionType.DENY, "tool_definition_changed", "Registry metadata changed during availability inspection.", current)
@@ -240,6 +266,12 @@ class PolicyEngine:
             return decision(PolicyDecisionType.DENY, "operational_readiness_failed", "The tool's offline self-test failed; it is not operationally ready.", definition, timeout_enforced)
         if constraints.require_verified_operational_readiness and availability.operational_readiness is not OperationalReadiness.VERIFIED:
             return decision(PolicyDecisionType.DENY, "operational_readiness_unknown", "Operational readiness has not been verified.", definition, timeout_enforced)
+        if rules is not None:
+            code, sentence, _ = rules.evaluate(context.assessment_id, tool_id, operation_id, target)
+            if code in ("approval_required", "consent_required", "acknowledgement_required"):
+                return decision(PolicyDecisionType.REQUIRE_AUTHORIZATION, code, sentence[:2000], definition, timeout_enforced)
+            if code is not None:
+                return decision(PolicyDecisionType.DENY, code, sentence[:2000], definition, timeout_enforced)
         readiness_note = " Operational readiness remains UNKNOWN." if availability.operational_readiness is OperationalReadiness.UNKNOWN else ""
         timeout_note = (" Timeout metadata is not enforced by the adapter." if not timeout_enforced
                         else " The registry timeout is enforced by process isolation.")

@@ -6,6 +6,7 @@ import types
 
 import pytest
 
+from _authorization import allowed
 from treatmind_security_engine.core import ExecutionStatus, PluginManager, SecurityOrchestrator
 from treatmind_security_engine.scanners.web import (
     AiohttpScanner, HTMLScanner, HTTPXScanner, MitmproxyScanner, PlaywrightScanner,
@@ -100,12 +101,12 @@ def test_waf_results_parsing():
     assert scanner.parse_results([])["detected"] is None
 
 
-def test_plugin_registration_and_orchestration(local_server, monkeypatch):
+def test_plugin_registration_and_orchestration(local_server, monkeypatch, tmp_path):
     pytest.importorskip("requests")
     # Never inherit a developer's proxy setting in an integration test.
     monkeypatch.delenv("TREATMIND_MITMPROXY_URL", raising=False)
     manager=register_web_plugins(PluginManager()); assert len(manager.names())==8
-    outcome=SecurityOrchestrator(manager).assess(target(local_server+"/"))
+    outcome=SecurityOrchestrator(manager,**allowed(tmp_path,acknowledged=[local_server+"/"])).assess(target(local_server+"/"))
     assert {e.tool for e in outcome.executions}=={"requests","httpx","aiohttp","beautifulsoup4","selenium","playwright","wafw00f","mitmproxy"}
     assert next(e for e in outcome.executions if e.tool=="requests").status is ExecutionStatus.COMPLETED
     mitm_status=next(e for e in outcome.executions if e.tool=="mitmproxy").status
@@ -200,3 +201,88 @@ def test_mitmproxy_linux_configured_local_proxy_uses_mocked_session(monkeypatch)
     assert "Used explicitly configured local mitmproxy" in result.message
     assert scanner.raw_results["traffic_summary"]["body_recorded"] is False
     assert scanner.raw_results["body"] == ""
+
+
+# ---------------------------------------------------------------- browser scope with a real browser
+class _Recorder:
+    """A loopback server that remembers what was requested. It also works as a plain HTTP proxy."""
+    def __init__(self, respond):
+        self.requests = requests = []
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                requests.append(self.path)
+                status, headers, body = respond(self.path)
+                self.send_response(status)
+                for name, value in headers.items():
+                    self.send_header(name, value)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def do_CONNECT(self):
+                requests.append(self.path)
+                self.send_error(502)
+
+            def log_message(self, *args):
+                pass
+        self.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.port = self.server.server_port
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+
+    def close(self):
+        self.server.shutdown()
+        self.server.server_close()
+
+
+def _run_browser(scanner_class, port):
+    scanner = scanner_class()
+    target = WebTarget(f"http://127.0.0.1:{port}/", "web", ["127.0.0.1"])
+    scanner.initialize(target)
+    available, reason = scanner.check_dependencies()
+    if not available:
+        pytest.skip(reason)
+    return scanner.run_scan()
+
+
+@pytest.mark.parametrize("scanner_class", [SeleniumScanner, PlaywrightScanner])
+def test_browser_does_not_reach_other_hosts_through_a_system_proxy(monkeypatch, scanner_class):
+    page = b'<title>In scope</title><script src="http://cdn.other.test/a.js"></script><img src="https://img.other.test/b.png">'
+    site = _Recorder(lambda path: (200, {"Content-Type": "text/html"}, page))
+    proxy = _Recorder(lambda path: (200, {"Content-Type": "text/javascript"}, b""))
+    for name in ("http_proxy", "https_proxy", "HTTP_PROXY", "HTTPS_PROXY", "all_proxy"):
+        monkeypatch.setenv(name, f"http://127.0.0.1:{proxy.port}")
+    monkeypatch.setenv("no_proxy", "127.0.0.1,localhost")
+    monkeypatch.setenv("NO_PROXY", "127.0.0.1,localhost")
+    try:
+        result = _run_browser(scanner_class, site.port)
+    finally:
+        site.close()
+        proxy.close()
+    assert result.status is ExecutionStatus.COMPLETED, result.message
+    assert "/" in site.requests and proxy.requests == []
+
+
+@pytest.mark.parametrize("scanner_class", [SeleniumScanner, PlaywrightScanner])
+def test_browser_does_not_follow_a_redirect_out_of_scope(scanner_class):
+    outside = _Recorder(lambda path: (200, {"Content-Type": "text/html"}, b"<title>Outside</title>"))
+    site = _Recorder(lambda path: (302, {"Location": f"http://localhost:{outside.port}/leak"}, b""))
+    try:
+        result = _run_browser(scanner_class, site.port)
+    finally:
+        site.close()
+        outside.close()
+    assert result.status is ExecutionStatus.FAILED
+    assert outside.requests == []
+
+
+def test_selenium_finds_chrome_outside_the_path_on_windows(monkeypatch, tmp_path):
+    from treatmind_security_engine.dependencies import environment
+    chrome = tmp_path / "Google" / "Chrome" / "Application" / "chrome.exe"
+    chrome.parent.mkdir(parents=True)
+    chrome.write_text("")
+    monkeypatch.setattr(environment.shutil, "which", lambda name: None)
+    assert environment.find_chrome() is None
+    monkeypatch.setenv("ProgramFiles", str(tmp_path))
+    monkeypatch.setattr(environment, "os", __import__("types").SimpleNamespace(name="nt", environ=environment.os.environ, path=environment.os.path))
+    assert environment.find_chrome() == str(chrome)
