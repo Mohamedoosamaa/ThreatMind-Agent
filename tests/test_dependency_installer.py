@@ -135,3 +135,12 @@ def test_programs_are_started_without_a_shell():
         text = path.read_text(encoding="utf-8")
         assert "shell=True" not in text and "os.system" not in text, path.name
     assert environment.run(["python3" if environment.os.name != "nt" else "python", "-c", "print('$HOME; x')"]).stdout.strip() == "$HOME; x"
+
+
+def test_without_a_lock_file_the_build_tool_comes_first(project):
+    """TreatMind itself is linked into the environment with it. Without it, that step failed on Kali."""
+    plan = planner.make_plan(project.root, ["web"], machine=machine(pythons=((3, 14),)), python="3.14", without_lock=True, check_conflicts=False)
+    assert [step.name for step in plan.groups[0].steps] == ["setuptools"]
+    project.apply(plan)
+    assert "setuptools" in project.calls[0][-1] or "setuptools" in fake_installed(project.root / ".venv")
+    assert "--editable" in project.calls[1] and "--require-hashes" not in project.calls[0]

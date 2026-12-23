@@ -56,6 +56,11 @@ def test_a_proxy_is_a_recipient(tmp_path, monkeypatch, service_settings):
     preview = describe_operation("shodan", "lookup_host", sample_targets(tmp_path)["ip"])
     proxy, = [item for item in preview.recipients if item.kind == "proxy"]
     assert proxy.name == "proxy.example:3128" and proxy.name in preview.missing_consents and "key in the address" in str(proxy.data)
+    # The registry lookup uses the proxy as well. It is named, and only then is the connection to it permitted.
+    preview = describe_operation("ipwhois", "lookup_address", sample_targets(tmp_path)["ip"])
+    assert "proxy.example:3128" in preview.missing_consents
+    limits = preview.build_limits(lambda name: ("192.0.2.77",))
+    assert limits.addresses == (("192.0.2.77", 3128),) and ("proxy.example", ("192.0.2.77",)) in limits.names
 
 
 # ---------------------------------------------------------------- AI provider, with the vendors' real libraries

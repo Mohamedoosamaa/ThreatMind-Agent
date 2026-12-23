@@ -121,3 +121,37 @@ def test_the_page_shows_the_question_and_sends_only_what_was_ticked(board):
         assert "left out, because nobody approved or consented" in page.locator("#content").inner_text()
         assert problems == []
         browser.close()
+
+
+@needs_gate
+def test_a_tool_test_asks_in_the_page_and_names_the_recipients(board):
+    sync_api = pytest.importorskip("playwright.sync_api")
+    pytest.importorskip("wafw00f")
+    if browser_path() is None:
+        pytest.skip("no Chromium-based browser is installed")
+    with sync_api.sync_playwright() as playwright:
+        browser = playwright.chromium.launch(executable_path=browser_path(), args=["--no-proxy-server"])
+        page = browser.new_page(viewport={"width": 1280, "height": 850})
+        page.set_default_timeout(15_000)
+        page.goto(f"http://127.0.0.1:{board.port}/login")
+        page.fill("input[name=token]", TOKEN)
+        page.keyboard.press("Enter")
+        page.wait_for_selector("#live-status[data-state=live]")
+        page.evaluate("location.hash = '#/tools/wafw00f'")
+        page.click("text=Run controlled test")
+        drawer = page.locator("#drawer[open]")
+        assert "attack strings" in drawer.inner_text() and "sample data on this machine" in drawer.inner_text()
+        drawer.get_by_text("Run the test once").click()
+        assert "Tick the box first" in drawer.inner_text() and not call(board, "/api/v1/tools/wafw00f")[1]["verifications"]
+        drawer.locator("input[type=checkbox]").check()
+        drawer.get_by_text("Run the test once").click()
+        assert finish_test(board, "wafw00f")["outcome"] == "VERIFIED"
+        page.wait_for_selector("text=Installed and verified")
+        browser.close()
+
+
+def test_a_skipped_test_names_what_it_needs(board):
+    pytest.importorskip("wafw00f")
+    call(board, "/api/v1/tools/wafw00f/verify", {})
+    needs = finish_test(board, "wafw00f")["needs"]
+    assert needs["code"] == "approval_required" and needs["operation"] == "wafw00f.fingerprint_waf" and needs["questions"]["approval"]

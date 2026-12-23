@@ -363,6 +363,7 @@ def _describe_lookup(draft: _Draft, tool_id: str, target, environment) -> None:
 
 
 def _describe_registry(draft: _Draft, tool_id: str, target, environment) -> None:
+    proxy = None
     if tool_id == "whois":
         draft.recipients.append(Recipient("whois-servers", ("domain name",),
                                           description="First whois.iana.org, then the server for the domain ending, unencrypted."))
@@ -373,7 +374,13 @@ def _describe_registry(draft: _Draft, tool_id: str, target, environment) -> None
                                           description="Team Cymru (through DNS and whois.cymru.com), whois.arin.net, then the regional registry."))
         draft.dns(f"{target.identifier}.origin.asn.cymru.com", "whois.cymru.com", "whois.arin.net")
         ports = (43, 53, 443)
-    draft.build = lambda resolve: RunLimits(draft.limit, ports=ports, open_names=True, libraries=())
+        # The RDAP part is an ordinary web request, which Python sends through a system proxy.
+        proxy = draft.reach("https://rdap.arin.net", proxied=True, contents="the registry requests")
+
+    def build(resolve) -> RunLimits:
+        names, addresses = _connection("https://rdap.arin.net", proxy, resolve) if proxy else ((), ())
+        return RunLimits(draft.limit, ports=ports, addresses=addresses, names=names, open_names=True, libraries=())
+    draft.build = build
 
 
 def _describe_dns(draft: _Draft, tool_id: str, target, environment) -> None:

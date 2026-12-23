@@ -90,3 +90,13 @@ def test_text_from_a_target_cannot_answer():
     manager = PluginManager()
     manager.register(Sample)
     assert SecurityOrchestrator(manager).assess(target).executions[0].details["left_out"] == "approval_required"
+
+
+@pytest.mark.parametrize("typed,status", [("yes\n", ExecutionStatus.COMPLETED), ("y\n", ExecutionStatus.COMPLETED), ("\n", ExecutionStatus.SKIPPED),
+                                          ("no\n", ExecutionStatus.SKIPPED), ("", ExecutionStatus.SKIPPED), ("yes please\n", ExecutionStatus.SKIPPED)])
+def test_the_question_in_the_terminal(tmp_path, monkeypatch, capsys, typed, status):
+    import io
+    monkeypatch.setattr("sys.stdin", io.StringIO(typed))
+    result = assess(orchestrator(**allowed(tmp_path, ask=approvals.ask_in_terminal)))
+    shown = capsys.readouterr()
+    assert result.status is status and "Allow exactly this, once?" in shown.err and shown.out == ""  # results on stdout stay readable for programs

@@ -6,7 +6,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from ..registry.dependency_manifest import (BASELINE_PYTHON, PACKAGES, PROGRAMS, SUPPORTED_PYTHON, group_closure, group_name, group_packages,
+from ..registry.dependency_manifest import (BASELINE_PYTHON, BUILD_PACKAGE, PACKAGES, PROGRAMS, SUPPORTED_PYTHON, group_closure, group_name, group_packages,
                                             tools_using)
 from .compatibility import find_lock, fit_together, locked_for, python_is_tested, read_lock, resolve, source_build, split_by_python
 from .environment import Environment, Interpreter, Machine, discover, inspect_environment, normalized
@@ -165,7 +165,8 @@ def make_plan(root: str | Path, groups, *, environment: str | None = None, pytho
         if lock is not None:
             entries = [(entry.name, entry.version, entry.text) for entry in locked_for(lock, [group.name])]
         else:
-            entries = [(entry.name, f">={entry.minimum}", entry.requirement) for entry in fits if entry.name in group.packages]
+            own = (BUILD_PACKAGE,) if group.name == "core" else tuple(entry for entry in fits if entry.name in group.packages)
+            entries = [(entry.name, f">={entry.minimum}", entry.requirement) for entry in own]
         for name, version, entry in entries:
             if name not in done:
                 done.add(name)

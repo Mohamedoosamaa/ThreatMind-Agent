@@ -148,11 +148,15 @@ def apply(plan: Plan, *, tell: Callable[[str], None] = print, sleep: Callable[[f
         for name, reason in result["failed"].items():
             tell(f"  {name}: {reason}")
         if group.name == "core" and plan.label == "main":
-            state["groups"]["treatmind"] = install_treatmind(plan, sleep)
+            state["groups"]["treatmind"] = own = install_treatmind(plan, sleep)
+            for name, reason in own["failed"].items():
+                tell(f"  {name}: {reason}")
             write_state(environment, state)
     done = run([str(python_in(environment)), "-m", "pip", "check"], timeout=120)
     state["consistent"] = done.returncode == 0
     state["consistency"] = [] if done.returncode == 0 else clean(done.stdout).strip().splitlines()[:20]
+    for line in state["consistency"]:
+        tell(f"  pip check: {line}")
     write_state(environment, state)
     states = {plan.label: state}
     for item in plan.own:
