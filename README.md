@@ -4,7 +4,8 @@ Standalone, scope-controlled Python security assessment module. Phase 1 provides
 
 ## Dashboard quick start
 
-Linux or macOS, Python 3.10 to 3.13. Everything is installed inside `.venv`.
+Linux or macOS, Python 3.12 or 3.13. The full set below does not install on 3.10 or 3.11, because two of its packages conflict there; the
+individual groups do. Everything is installed inside `.venv`.
 
 ```bash
 python3 -m venv .venv

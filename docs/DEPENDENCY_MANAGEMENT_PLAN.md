@@ -32,7 +32,7 @@ combination. This shows that a package can be downloaded, not that it works.
 
 | Finding | Effect | Planned handling |
 |---|---|---|
-| **`mitmproxy` and `pysigma` conflict on Python 3.10 and 3.11.** Newer `mitmproxy` needs Python 3.12, and older ones clash with `pysigma` | `pip install ".[all]"` **fails on 3.10 and 3.11**. The `blue` group added earlier in this branch caused this, and the README is wrong about it | Offer `mitmproxy` only from Python 3.12; correct the README; add an install test for it |
+| **`mitmproxy` and `pysigma` conflict on Python 3.10 and 3.11.** Newer `mitmproxy` needs Python 3.12, and older ones clash with `pysigma` | `pip install ".[all]"` **fails on 3.10 and 3.11**. The `blue` group added earlier in this branch caused this. The README said otherwise and is corrected | Offer `mitmproxy` only from Python 3.12; add an install test for it |
 | **`checkov` and `pysigma` conflict on every version** (`packaging` below 24 against 25 and above). Without a lower limit, the installer would silently choose an old `checkov` | Cannot share one environment | A second environment, `.venv-checkov`, inside the project |
 | `yara-python` has no ready-made package for Python 3.14 | Needs a C compiler | `yara-x` covers YARA on 3.14 |
 | `ropper` does not support Python 3.14 | Tool missing on 3.14 | Marked incompatible |
@@ -46,7 +46,7 @@ On 3.14, everything except `yara-python` and `ropper` resolves.
 
 - `selenium` and `playwright` count as ready when the Python package is present, even without a browser.
 - `docker` counts as ready when the command exists, even when the Docker service does not run.
-- Seven tools take their input from a setting (such as a token or a rule feed). They are shown as "needs configuration", not as "needs input".
+- Six tools take their input from a setting (such as a token or a rule feed). They are shown as "needs configuration", not as "needs input".
 - No check tells whether a configured service answers.
 - `dns` is proven only against the internet, although an offline test for it already exists.
 
@@ -158,7 +158,7 @@ Scope checks, time limits, evidence and event logging do not change. The default
 
 | Risk | Handling |
 |---|---|
-| More tools run by default than today (19 operations become automatic) | Fixed classes, tests for each operation, approval for the sensitive nine |
+| More tools run by default than today (18 operations become automatic) | Fixed classes, tests for each operation, approval for the sensitive nine |
 | No Windows 11 or Kali machine is available to this work | CI runs both scripts on a Windows Server runner and in a Kali container. This is labelled `TESTED` for those systems only. Windows 11 stays `NOT_VERIFIED` until the owner runs the script there |
 | Windows cannot enforce tool time limits yet, because it lacks the process isolation used on Linux | Reported as a limitation, not hidden |
 | The full set takes about 1.4 GB, plus 0.2 GB for Checkov and 0.4 GB for a browser | Checked before installation |
