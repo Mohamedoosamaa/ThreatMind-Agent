@@ -273,7 +273,8 @@ class SeleniumScanner(WebScanner):
     def check_dependencies(self):
         ok,msg=self._dependency(self.package)
         if not ok:return ok,msg
-        browser=any(shutil.which(name) for name in ("chrome","chromium","chromium-browser","msedge","google-chrome"))
+        from ..dependencies.environment import find_chrome
+        browser=find_chrome()
         driver=bool(shutil.which("chromedriver"))
         if not browser:return False,"Chrome/Chromium/Edge browser executable was not found."
         if not driver:return False,"ChromeDriver was not found on PATH."

@@ -1,6 +1,19 @@
 # Dependency management: audit and revised plan
 
-Revision 4.3, 23 December 2026. **Status: waiting for approval. Nothing is implemented. No dependency was installed and no system setting was changed.**
+Revision 4.3, 23 December 2026. **Status: approved with all seven decisions of section 21, and implemented on the same day.** The text below is the approved plan. "Today" and
+"trial" in it mean the time before the work. The present state is in [Tool status report](TOOL_STATUS_REPORT.md), [What each operation does](OPERATION_BEHAVIOR.md) and
+[Platform architecture](PLATFORM_ARCHITECTURE.md).
+
+**Where the result differs from the plan**
+
+| Topic | Result |
+|---|---|
+| Offline DNS test (section 15) | Available as `treatmind-verify --sample-dns`, not as the default. An existing test requires that the plain DNS test is skipped without permission |
+| Packages without a ready-made file (section 13) | One more was found: `arpy`, a helper of `angr`, plain Python. It is named in the manifest |
+| Python on Kali (section 13) | Kali ships 3.14. There is no lock file for it, so it needs `--python 3.14 --without-lock`. `yara-python` is built from source there, and PyShark 0.6 does not work |
+| `events/models.py`, `events/service.py` | No change was needed. The audit records are in a table of their own, which the cleanup never touches |
+| Reverse DNS lookups (section 8) | Off, and no option turns them on |
+| Found while building | Reading Checkov's version contacted `pypi.org`; `requests` and `httpx` returned cookies; the gate did not see cookies that `aiohttp` adds; a scanner with the name of a reviewed tool was taken for it; the proxy was missing in the preview of `ipwhois`. All are fixed and have tests |
 
 "Measured" means observed in a closed test network. "Trial" means a throwaway script outside the repository that showed whether a control can work. **A trial is not an
 implementation.** Until a control exists in TreatMind and passes its tests on a system, it counts as not verified there.

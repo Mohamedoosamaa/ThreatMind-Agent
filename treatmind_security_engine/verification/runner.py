@@ -164,6 +164,10 @@ def _public_ip(_):
 
 
 def _sample_domain(context):
+    from ..core.isolation import default_start_method
+    if default_start_method() != "fork":
+        # A newly started process would not know the sample server and would ask the real DNS server of this machine.
+        raise CaseUnavailable("The sample DNS server can be used only on Linux and similar systems.")
     port = context.stack.enter_context(fixtures.dns_service())
     context.stack.enter_context(name_resolution.sample_servers("127.0.0.1", port))
     context.own_services = ("127.0.0.1",)

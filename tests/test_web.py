@@ -274,3 +274,15 @@ def test_browser_does_not_follow_a_redirect_out_of_scope(scanner_class):
         outside.close()
     assert result.status is ExecutionStatus.FAILED
     assert outside.requests == []
+
+
+def test_selenium_finds_chrome_outside_the_path_on_windows(monkeypatch, tmp_path):
+    from treatmind_security_engine.dependencies import environment
+    chrome = tmp_path / "Google" / "Chrome" / "Application" / "chrome.exe"
+    chrome.parent.mkdir(parents=True)
+    chrome.write_text("")
+    monkeypatch.setattr(environment.shutil, "which", lambda name: None)
+    assert environment.find_chrome() is None
+    monkeypatch.setenv("ProgramFiles", str(tmp_path))
+    monkeypatch.setattr(environment, "os", __import__("types").SimpleNamespace(name="nt", environ=environment.os.environ, path=environment.os.path))
+    assert environment.find_chrome() == str(chrome)

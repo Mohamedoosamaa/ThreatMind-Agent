@@ -92,3 +92,12 @@ def test_version_queries_of_other_programs_run_without_network(tmp_path):
         listener.settimeout(0.2)
         with pytest.raises(TimeoutError):
             listener.accept()
+
+
+def test_the_sample_dns_test_never_falls_back_to_the_real_server(monkeypatch):
+    """On Windows the tool's process starts anew and would not know the sample server."""
+    pytest.importorskip("dns")
+    from treatmind_security_engine.core import isolation
+    monkeypatch.setattr(isolation, "default_start_method", lambda: "spawn")
+    result = runner.verify_tool("dns", sample_dns=True)
+    assert result.outcome == "SKIPPED" and "sample DNS server" in result.reason

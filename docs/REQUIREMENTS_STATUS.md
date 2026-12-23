@@ -30,9 +30,9 @@ testing, and documentation. The work already done in those areas may need change
 |---|---|---|
 | 0 Rules | Followed | None known |
 | 1 Audit | Done | None. There is no Dockerfile, Compose file, `setup.py` or `package.json` in the repository to audit |
-| 2 Dependencies | Done on Linux | Windows and macOS were not tested |
+| 2 Dependencies | Done on Linux, with an installer | Windows 11 and Kali machines were not tested; Windows Server and a Kali container were |
 | 3 Inventory | Partly done | The Master Documentation is missing, so the 67 entries could not be compared. 62 tools are in the code |
-| 4 Tool activation | Partly done | 10 of 62 tools are not proven. Input and output formats are shared by all tools and are not described per tool (step 10) |
+| 4 Tool activation | Partly done | 9 of 62 tools are not proven. Input and output formats are shared by all tools and are not described per tool (step 10) |
 | 5 Unified registry | Done | None known |
 | 6 Events | Done | None known |
 | 7 Live stream | Done | None known |
@@ -44,7 +44,7 @@ testing, and documentation. The work already done in those areas may need change
 
 **Tools**
 
-1. DNS, WHOIS and RDAP failed their controlled run, because the test network blocks them.
+1. WHOIS and RDAP failed their controlled run, because the test network blocks them. DNS was proven against a sample server only.
 2. Shodan, Censys, VirusTotal, AbuseIPDB, MISP, Elasticsearch and Splunk have never run against the real service.
 3. The AI provider has never been tried with a real account. All its tests use simulated answers.
 4. A target that is reachable only through a proxy cannot be checked with the two browser tools.
@@ -56,12 +56,24 @@ testing, and documentation. The work already done in those areas may need change
 7. Reports can be created only until the dashboard restarts. Reports that already exist stay available.
 8. At most two assessments run at the same time.
 
+**Rules and audit**
+
+9. Nmap, WAFW00F, Selenium, `mitmproxy`, Docker, Lynis, Frida and `pip-audit` are limited by their arguments only. An approval permits the run; nothing blocks unexpected traffic.
+10. The library gate does not cover native code.
+11. A server can change data on any request, including an acknowledged `GET` or `HEAD`.
+12. The audit log is tamper-evident, not tamper-proof. Without a checkpoint kept elsewhere, a complete replacement is not noticed.
+13. A secret in an unknown format, typed into free text, can pass the filter and reach an AI provider that the person consented to.
+
+**Installation**
+
+14. Lock files exist only for Python 3.13 on 64-bit Intel and AMD processors. Kali now ships Python 3.14, where pip chooses the versions without hashes, `ropper` is not offered, and PyShark 0.6 does not work.
+
 **Platform**
 
-9. Only Linux was tested.
-10. The dashboard serves plain HTTP on the local machine only and has one shared access token. There are no user accounts or roles.
-11. Signing in is needed again after a restart.
-12. One dashboard process per database, on a local disk.
+15. The dashboard and the complete test suite were tested on Linux only. The controls exist for Linux only, so on other systems nearly every operation asks.
+16. The dashboard serves plain HTTP on the local machine only and has one shared access token. There are no user accounts or roles.
+17. Signing in is needed again after a restart.
+18. One dashboard process per database, on a local disk.
 
 ## Waiting for a decision by the owner
 
