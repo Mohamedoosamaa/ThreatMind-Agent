@@ -9,6 +9,7 @@ import os
 from pathlib import Path
 import secrets
 import signal
+import socket
 import sqlite3
 import sys
 from datetime import datetime
@@ -244,6 +245,7 @@ class _DashboardHTTPServer(ThreadingHTTPServer):
             self.api = PlatformAPI(platform)
         self.event_stream_slots = BoundedSemaphore(self.maximum_event_streams)
         self.live_streams = 0
+        self.open_connections = set()
         self.stream_slots = BoundedSemaphore(8)
         self.controller = controller
         self.capability_service = capability_service
@@ -254,10 +256,28 @@ class _DashboardHTTPServer(ThreadingHTTPServer):
         if platform is not None:
             platform.attach_server(self)
 
+    def process_request(self, request, client_address):
+        with self.auth_lock:
+            self.open_connections.add(request)
+        super().process_request(request, client_address)
+
+    def shutdown_request(self, request):
+        with self.auth_lock:
+            self.open_connections.discard(request)
+        super().shutdown_request(request)
+
     def server_close(self):
         try:
             if self.platform is not None:
                 self.platform.stop_streams()  # connection threads are joined below, so open streams must end first
+            # A client that has sent nothing yet would keep its thread waiting for ever. Answers in progress continue.
+            with self.auth_lock:
+                waiting = tuple(self.open_connections)
+            for connection in waiting:
+                try:
+                    connection.shutdown(socket.SHUT_RD)
+                except OSError:
+                    pass  # closed in the meantime
             super().server_close()
         finally:
             try:
