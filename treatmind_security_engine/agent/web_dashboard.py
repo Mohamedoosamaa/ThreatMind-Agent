@@ -1331,16 +1331,23 @@ def main(argv: list[str] | None = None) -> int:
         # ends the loop between two requests; it must run in another thread because it waits for the loop.
         Thread(target=server.shutdown, daemon=True).start()
 
-    # A service manager stops the process with SIGTERM; handle it like Ctrl+C so streams and tools end cleanly.
-    previous_handler = signal.signal(signal.SIGTERM, stop) if current_thread() is main_thread() else None
+    # A service manager stops the process with SIGTERM, a person with Ctrl+C. Both end streams and tools cleanly.
+    previous_handlers = {}
+    if current_thread() is main_thread():
+        previous_handlers[signal.SIGTERM] = signal.signal(signal.SIGTERM, stop)
+        # Background processes often ignore Ctrl+C on purpose, so only Python's own handler is replaced.
+        if signal.getsignal(signal.SIGINT) is signal.default_int_handler:
+            previous_handlers[signal.SIGINT] = signal.signal(signal.SIGINT, stop)
     try:
         print(f"TreatMind dashboard listening at http://{args.host}:{server.server_port}/")
         server.serve_forever()
     except KeyboardInterrupt:
         return 0
     finally:
-        if previous_handler is not None:
-            signal.signal(signal.SIGTERM, previous_handler)
+        # Restored before closing, so that further signals have their usual effect during the shutdown.
+        for number, handler in previous_handlers.items():
+            if handler is not None:
+                signal.signal(number, handler)
         if server is not None:
             server.server_close()
         elif controller is not None:
