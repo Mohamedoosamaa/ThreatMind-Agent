@@ -1,0 +1,137 @@
+"""The installer with a stand-in for pip. The real installation is tested in CI."""
+import json
+from pathlib import Path
+
+import pytest
+
+from _fake_pip import FakePip, fake_installed
+from test_dependency_compatibility import machine
+from treatmind_security_engine.dependencies import environment, installer, planner
+from treatmind_security_engine.dependencies.environment import MARKER, Environment, Interpreter
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+@pytest.fixture
+def project(tmp_path, monkeypatch):
+    """A project folder with the real lock files, and a simulated pip."""
+    (tmp_path / "requirements").symlink_to(ROOT / "requirements", target_is_directory=True)
+    pip = FakePip()
+    monkeypatch.setattr(installer, "run", pip)
+    monkeypatch.setattr(installer, "installed_packages", fake_installed)
+
+    def look(path):
+        path = Path(path)
+        if not path.exists():
+            return Environment(path)
+        return Environment(path, True, Interpreter("x", (3, 13, 0)), (path / MARKER).is_file(), fake_installed(path))
+    monkeypatch.setattr(planner, "inspect_environment", look)
+    pip.root, pip.said, pip.waited = tmp_path, [], []
+    pip.plan = lambda *groups, **options: planner.make_plan(tmp_path, groups, machine=machine(), check_conflicts=False, **options)
+    pip.apply = lambda plan: installer.apply(plan, tell=pip.said.append, sleep=pip.waited.append)
+    return pip
+
+
+def pip_installs(pip):
+    return [call for call in pip.calls if "-r" in call]
+
+
+def test_a_plan_changes_nothing(project):
+    text = planner.render(project.plan("all"))
+    assert "to install" in text and not (project.root / ".venv").exists() and project.calls == []
+
+
+def test_it_installs_locked_files_with_hashes_into_the_environment_only(project):
+    states = project.apply(project.plan("blue-team-siem"))
+    assert states["main"]["groups"]["blue-team-siem"]["status"] == "installed" and states["main"]["groups"]["treatmind"]["status"] == "installed"
+    for call in project.calls:
+        assert call[0].startswith(str(project.root / ".venv"))
+    for call in pip_installs(project):
+        assert {"--require-hashes", "--no-deps", "--no-build-isolation", "--only-binary"} <= set(call) and "--no-input" in call
+        assert not {"--user", "--break-system-packages", "--force-reinstall", "--index-url", "--extra-index-url"} & set(call)
+    assert {"requests", "pysigma", "setuptools"} <= set(fake_installed(project.root / ".venv"))
+
+
+def test_a_second_run_installs_nothing(project):
+    project.apply(project.plan("blue-team-siem"))
+    project.calls.clear()
+    plan = project.plan("blue-team-siem")
+    assert not plan.create and not any(group.pending() for group in plan.groups)
+    project.apply(plan)
+    assert pip_installs(project) == []
+
+
+def test_an_interrupted_run_continues(project):
+    project.crash_at = "cryptography"
+    with pytest.raises(KeyboardInterrupt):
+        project.apply(project.plan("blue-team-siem", "blue-team-cryptography"))
+    state = installer.read_state(project.root / ".venv")
+    assert set(state["groups"]) == {"core", "treatmind", "blue-team-siem"}
+    project.crash_at = None
+    plan = project.plan("blue-team-siem", "blue-team-cryptography")
+    assert [group.name for group in plan.groups if group.pending()] == ["blue-team-cryptography"]
+    assert project.apply(plan)["main"]["groups"]["blue-team-cryptography"]["status"] == "installed"
+
+
+def test_one_broken_package_does_not_stop_the_others(project):
+    project.broken = {"yara-x"}
+    groups = project.apply(project.plan("blue-team-malware", "blue-team-cryptography"))["main"]["groups"]
+    assert groups["blue-team-malware"]["status"] == "partly installed" and set(groups["blue-team-malware"]["failed"]) == {"yara-x"}
+    assert "Log: treatmind-logs/blue-team-malware-yara-x.log" in groups["blue-team-malware"]["failed"]["yara-x"]
+    assert (project.root / ".venv/treatmind-logs/blue-team-malware-yara-x.log").is_file()
+    assert groups["blue-team-cryptography"]["status"] == "installed" and "oletools" in fake_installed(project.root / ".venv")
+
+
+def test_only_network_errors_are_repeated_at_most_twice(project):
+    project.network_errors = 2
+    assert project.apply(project.plan("blue-team-cryptography"))["main"]["groups"]["core"]["status"] == "installed"
+    assert project.waited == [2.0, 4.0]
+    project.waited.clear()
+    project.network_errors = 3
+    result = project.apply(project.plan("reporting"))["main"]["groups"]["reporting"]
+    assert result["status"] == "failed" and "index could not be reached" in str(result["failed"]) and project.waited == [2.0, 4.0]
+    project.broken = {"httpx"}
+    project.waited.clear()
+    project.apply(project.plan("web"))
+    assert project.waited == []
+
+
+def test_logs_contain_no_sign_in(project, monkeypatch):
+    monkeypatch.setenv("SHODAN_API_KEY", "synthetic-0123456789")
+    project.network_errors = 1
+    project.apply(project.plan("blue-team-cryptography"))
+    text = "".join(path.read_text() for path in (project.root / ".venv/treatmind-logs").iterdir())
+    assert "user:word" not in text and "[sign-in]@index.example" in text
+    assert "synthetic-0123456789" not in installer.clean("failed with synthetic-0123456789")
+
+
+def test_an_environment_of_somebody_else_only_gets_additions(project):
+    (project.root / ".venv").mkdir()
+    (project.root / ".venv/fake-packages.json").write_text(json.dumps({"requests": "0.0.1"}))
+    plan = project.plan("blue-team-siem")
+    assert plan.environment.path.name == ".venv-py313" and "stays as it is" in plan.notes[0]
+    project.apply(plan)
+    assert fake_installed(project.root / ".venv") == {"requests": "0.0.1"} and not (project.root / ".venv" / MARKER).exists()
+
+
+def test_checkov_goes_into_its_own_environment(project):
+    states = project.apply(project.plan("blue-team-cloud"))
+    assert set(states) == {"main", "checkov"} and "checkov" in fake_installed(project.root / ".venv-checkov")
+    assert "checkov" not in fake_installed(project.root / ".venv")
+
+
+def test_a_blocked_plan_is_not_applied(project):
+    with pytest.raises(RuntimeError, match="inside the project"):
+        project.apply(project.plan("web", environment="../x"))
+
+
+def test_a_damaged_state_file_starts_again(tmp_path):
+    (tmp_path / installer.STATE).write_text("{broken")
+    assert installer.read_state(tmp_path) == {"groups": {}}
+
+
+def test_programs_are_started_without_a_shell():
+    for path in (ROOT / "treatmind_security_engine/dependencies").glob("*.py"):
+        text = path.read_text(encoding="utf-8")
+        assert "shell=True" not in text and "os.system" not in text, path.name
+    assert environment.run(["python3" if environment.os.name != "nt" else "python", "-c", "print('$HOME; x')"]).stdout.strip() == "$HOME; x"

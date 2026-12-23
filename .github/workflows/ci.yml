@@ -52,3 +52,66 @@ jobs:
           python-version: "3.12"
       - run: python -m pip install "setuptools>=70.1" build wheel
       - run: python scripts/verify_package.py --outdir "$RUNNER_TEMP/pkg" --python python3
+
+  # The next three jobs install from the package index into an environment inside the checkout. Each one counts
+  # only for the system it runs on: Windows Server is not Windows 11, and a Kali container is not a Kali machine.
+  install-ubuntu:
+    name: installer (Ubuntu, all groups)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - run: python tools/install_dependencies.py --dry-run --groups all interface_inventory
+      - name: A dry run changes nothing
+        run: test ! -e .venv && test -z "$(git status --porcelain)"
+      - name: Interrupt an installation
+        run: timeout --signal=INT 20 python tools/install_dependencies.py --groups all interface_inventory --yes || test $? -ne 0
+      - name: Continue, and run the controlled tests that need no answer
+        run: python tools/install_dependencies.py --groups all interface_inventory --yes --verify
+      - name: A second run installs nothing
+        run: |
+          python tools/install_dependencies.py --dry-run --groups all interface_inventory --json > plan.json
+          python - <<'PY'
+          import json
+          plan = json.load(open("plan.json"))
+          left = [step for part in (plan, *plan["own_environments"]) for group in part["groups"] for step in group["steps"] if step["action"] != "present"]
+          assert not left, left
+          PY
+      - run: cat docs/INSTALLATION_REPORT.md >> "$GITHUB_STEP_SUMMARY"
+        if: always()
+
+  install-windows:
+    name: installer (Windows Server, all groups)
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - run: python -m pip install pytest
+      - run: python -m pytest -p no:cacheprovider -q tests/test_dependency_manifest.py tests/test_dependency_environment.py tests/test_dependency_compatibility.py tests/test_dependency_report.py tests/test_setup_scripts.py
+      - run: powershell -NoProfile -File tools\setup_windows.ps1 -DryRun
+      - run: powershell -NoProfile -File tools\setup_windows.ps1 -Groups all -Yes -Verify
+      - run: Get-Content docs\INSTALLATION_REPORT.md | Add-Content $env:GITHUB_STEP_SUMMARY
+        if: always()
+
+  install-kali:
+    name: installer (Kali container, all groups)
+    runs-on: ubuntu-latest
+    container: kalilinux/kali-rolling
+    timeout-minutes: 45
+    steps:
+      - run: apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends git ca-certificates python3
+      - uses: actions/checkout@v4
+      - run: tools/setup_kali.sh --dry-run
+        shell: bash
+      - name: The packages that the script names
+        run: DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends python3-venv $(python3 tools/install_dependencies.py --missing-programs apt --groups all)
+      - run: tools/setup_kali.sh --groups all --yes --verify
+        shell: bash
+      - run: cat docs/INSTALLATION_REPORT.md >> "$GITHUB_STEP_SUMMARY"
+        if: always()

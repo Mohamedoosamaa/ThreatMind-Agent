@@ -38,12 +38,9 @@ def module_available(name: str) -> bool:
 
 
 def find_program(name: str) -> str | None:
-    """Locate a console program on PATH or beside the running interpreter."""
-    found = shutil.which(name)
-    if found:
-        return found
-    sibling = Path(sys.executable).with_name(name + (".exe" if os.name == "nt" else ""))
-    return str(sibling) if sibling.is_file() else None
+    """Locate a console program on PATH, beside the running interpreter or in its own environment."""
+    from ...registry.availability import locate_program
+    return locate_program(name)
 
 
 class AdapterError(RuntimeError):

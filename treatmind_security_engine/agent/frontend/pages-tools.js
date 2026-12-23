@@ -72,6 +72,8 @@ export function toolPage(page, toolId) {
           tool.running_in && h("li", {}, "Running now in ", assessmentLink(tool.running_in), "."), !testable && !tool.verifying && tool.verification_external && h("li", { class: "muted" }, "This tool's test contacts an external service, which this server does not allow."))),
         panel("About", "", facts([["Identifier", h("code", {}, tool.tool_id)], ["Team", TEAMS[tool.team]], ["Category", tool.category], ["Type", tool.type], ["Version", tool.version || "Not reported"], ["Operations", tool.operations.map(sentence).join(", ")],
           ["Target types", tool.target_types.map(targetType).join(", ")], ["Network use", NETWORK[tool.network_access] || tool.network_access], ["Time limit", duration(tool.timeout_seconds)], ["Risk class", sentence(tool.safety)], ["Runs on", tool.platforms.map((item) => ({ linux: "Linux", darwin: "macOS", win32: "Windows" })[item] || item).join(", ")], tool.notes && ["Notes", tool.notes]])),
+        panel("Dependencies", "", facts([["Status", badgeText(DEPENDENCY[tool.dependency_status.summary][0], DEPENDENCY[tool.dependency_status.summary][1])], ["Reason", tool.dependency_status.reason], ...Object.entries(tool.dependency_status.answers).filter(([name]) => name !== "permission").map(([name, answer]) => [sentence(name), sentence(answer)])]),
+          h("p", { class: "muted small" }, "Install with: ", h("code", {}, "python tools/install_dependencies.py --groups all"))),
         panel("Requirements", "", tool.requirements.length || tool.optional_settings.length ? h("ul", { class: "list" }, tool.requirements.map((item) => h("li", { class: "spread" }, h("span", {}, h("code", {}, item.name), h("span", { class: "muted small" }, " " + requirement[item.kind])), badgeText(item.present ? "Present" : "Missing", item.present ? "good" : "warn"))),
           tool.optional_settings.map((item) => h("li", { class: "spread" }, h("span", {}, h("code", {}, item.name), h("span", { class: "muted small" }, " Optional setting")), badgeText(item.present ? "Set" : "Default in use", "")))) : h("p", { class: "muted" }, "Nothing beyond TreatMind itself.")),
         panel("Activity in assessments", "", facts([["Runs", tool.run_counts.started], ["Completed", tool.run_counts.completed], ["Failed", tool.run_counts.failed], ["Skipped", tool.run_counts.skipped], ["Last result", tool.last_execution ? lastResult(tool) : "Never run"], ["Last run", time(tool.last_execution)], ["Last success", time(tool.last_success)], ["Last failure", time(tool.last_failure)]]))),
@@ -86,6 +88,8 @@ export function toolPage(page, toolId) {
   page.live((event) => (!event || event.tool_id === toolId) && main.refresh(), 500);
   return main.refresh();
 }
+const DEPENDENCY = { INCOMPATIBLE: ["Incompatible", "bad"], INSTALLATION_FAILED: ["Installation failed", "bad"], NOT_INSTALLED: ["Not installed", ""], REQUIRES_CREDENTIALS: ["Needs credentials", ""], REQUIRES_EXTERNAL_SERVICE: ["Needs a service", ""],
+  REQUIRES_INPUT: ["Needs input", ""], INSTALLED_BUT_NOT_CONFIGURED: ["Not configured", ""], NOT_VERIFIED: ["Not verified", "warn"], INSTALLED_AND_VERIFIED: ["Installed and verified", "good"] };
 const PERMISSION = { run: ["Runs by itself", "good"], ask: ["Asks each time", "info"], consent: ["Needs consent", "info"], acknowledge: ["Asks for each address", "info"], refused: ["Refused", "bad"] };
 const permissionBadge = (tool) => tool.permission.standing_approval ? badgeText("Approved in advance", "good") : badgeText(...PERMISSION[tool.permission.answer]);
 

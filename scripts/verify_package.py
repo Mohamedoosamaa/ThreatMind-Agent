@@ -36,10 +36,10 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 PACKAGE = "treatmind_security_engine"
 SUBPACKAGES = ("agent", "core", "events", "policy", "registry", "reporting", "scanners",
-               "scanners/blue_team", "targets", "verification")
-SCRIPTS = ("treatmind-recon", "treatmind-dashboard", "treatmind-web-dashboard", "treatmind-verify")
+               "scanners/blue_team", "targets", "verification", "dependencies")
+SCRIPTS = ("treatmind-recon", "treatmind-dashboard", "treatmind-web-dashboard", "treatmind-verify", "treatmind-audit")
 EXTRAS = {"recon", "network", "interface-inventory", "web", "api", "infrastructure", "auth",
-          "binary", "blue", "reporting", "ai", "all", "dev"}
+          "binary", "blue", "reporting", "ai", "all", "dev", "red-team", "blue-team", "dashboard", "testing", "development"}
 FORBIDDEN_PARTS = ("tests/", "/data/", ".db", ".lock", "__pycache__", ".pyc", ".egg-info/PKG-INFO.bak")
 DEFAULT_EPOCH = "1767225600"  # 2026-01-01T00:00:00Z
 

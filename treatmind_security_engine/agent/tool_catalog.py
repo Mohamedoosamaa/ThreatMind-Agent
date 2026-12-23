@@ -19,8 +19,11 @@ from threading import RLock
 from time import monotonic
 from typing import Any
 
+from ..dependencies.installer import read_state
+from ..dependencies.report import service_state, tool_status
 from ..policy.engine import ExecutionPolicyConfig
 from ..policy.operation_risk import usual_answer
+from ..registry.dependency_manifest import tool_needs
 from ..registry.models import ToolAvailabilityState
 from ..registry.platform_catalog import tool_profile
 from ..registry.service import ToolRegistry
@@ -38,10 +41,12 @@ class ToolCatalog:
         self._cache_seconds = cache_seconds
         self._lock = RLock()
         self._static: dict[str, tuple[float, dict[str, Any]]] = {}
+        self._dependencies: dict[str, tuple[float, str | None, dict[str, Any]]] = {}
 
     def invalidate(self) -> None:
         with self._lock:
             self._static.clear()
+            self._dependencies.clear()
 
     def _setup(self, definition) -> dict[str, Any]:
         """Installation, configuration and policy facts. Cached briefly because it touches the file system."""
@@ -86,6 +91,8 @@ class ToolCatalog:
             readiness, reason = "REQUIRES_CONFIGURATION", "Set " + ", ".join(needs_setup) + "."
         elif availability.state is not ToolAvailabilityState.AVAILABLE:
             readiness, reason = "UNAVAILABLE", availability.reason
+        elif not service_state(tool_needs(definition.tool_id).service)[0]:
+            readiness, reason = "UNAVAILABLE", service_state(tool_needs(definition.tool_id).service)[1]
         elif not enabled:
             readiness, reason = "DISABLED", ("Installed and configured, but the execution policy does not allow it. Start the "
                                              "dashboard with --enable-operation to allow it.")
@@ -108,6 +115,20 @@ class ToolCatalog:
             "verification_external": CASES[definition.tool_id].external if definition.tool_id in CASES else False,
             "_environment": environment_fingerprint(definition.tool_id) if installation == "INSTALLED" else None,
         }
+
+    def _dependency_status(self, definition, verification: dict[str, Any] | None) -> dict[str, Any]:
+        """The seven answers of the installation report, with the controlled runs that this dashboard stored."""
+        finished = verification["finished_at"] if verification else None
+        with self._lock:
+            cached = self._dependencies.get(definition.tool_id)
+            if cached and cached[1] == finished and monotonic() - cached[0] < self._cache_seconds:
+                return cached[2]
+        failed = {name: reason for group in read_state(sys.prefix)["groups"].values() for name, reason in group.get("failed", {}).items()}
+        value = tool_status(definition, self.registry.availability(definition.tool_id), failed=failed, proof=verification)
+        value = {key: value[key] for key in ("summary", "reason", "answers")}
+        with self._lock:
+            self._dependencies[definition.tool_id] = (monotonic(), finished, value)
+        return value
 
     def _compose(self, definition, verification: dict[str, Any] | None, activity: dict[str, Any]) -> dict[str, Any]:
         value = dict(self._setup(definition))
@@ -136,7 +157,7 @@ class ToolCatalog:
         else:
             status = "READY"
         value.update({
-            "status": status, "operational_status": operational, "operational_reason": reason, "system_updated_since": updated,
+            "dependency_status": self._dependency_status(definition, verification), "status": status, "operational_status": operational, "operational_reason": reason, "system_updated_since": updated,
             "execution_status": "RUNNING" if running else "IDLE", "running_in": running,
             "last_verified_at": verification["finished_at"] if verification and outcome != "SKIPPED" else None,
             "last_execution": activity.get("last_execution"), "last_success": activity.get("last_success"),

@@ -35,6 +35,11 @@ classifiers = [
 dependencies = []
 
 [project.optional-dependencies]
+# BEGIN groups from registry/dependency_manifest.py
+# Written by: python -m treatmind_security_engine.registry.dependency_manifest --write
+# Engine, rules, agent, dashboards and command line. No package is needed.
+core = []
+# Names, registrations and stored host data
 recon = [
     "dnspython>=2.6",
     "python-whois>=0.9",
@@ -43,6 +48,7 @@ recon = [
     "shodan>=1.31",
     "censys>=2.2",
 ]
+# Network and packet analysis
 network = [
     "python-nmap>=0.7.1",
     "scapy>=2.5",
@@ -50,9 +56,12 @@ network = [
     "dpkt>=1.9.8",
     "netaddr>=1.2",
 ]
-# netifaces is a native extension with platform build requirements; it stays a
-# separate opt-in extra and is not part of "all".
-interface-inventory = ["netifaces>=0.11"]
+# Local network interfaces. Needs a C compiler, so it is not part of all.
+interface-inventory = [
+    "netifaces>=0.11",
+]
+# Web assessment
+# mitmproxy: Version 11.1 and later requires Python 3.12, and older versions conflict with pysigma and anthropic.
 web = [
     "requests>=2.31",
     "httpx>=0.27",
@@ -61,17 +70,20 @@ web = [
     "selenium>=4.18",
     "playwright>=1.42",
     "wafw00f>=2.2",
-    "mitmproxy>=10.2",
+    "mitmproxy>=10.2; python_version >= '3.12'",
 ]
+# API assessment
 api = [
     "requests>=2.31",
     "PyYAML>=6.0",
     "schemathesis>=4.0",
 ]
+# SMB, LDAP and containers
 infrastructure = [
     "impacket>=0.12",
     "ldap3>=2.9",
 ]
+# Password hashes and tokens
 auth = [
     "passlib>=1.7.4",
     "bcrypt>=4.1",
@@ -79,13 +91,13 @@ auth = [
     "PyJWT>=2.8",
     "python-jose[cryptography]>=3.3",
 ]
+# Executable files
+# ropper: No release supports Python 3.14 or later.
 binary = [
     "pefile>=2023.2.7",
     "lief>=0.14",
     "capstone>=5.0",
     "keystone-engine>=0.9.2",
-    # ropper has no release supporting Python 3.14+; RopperAnalyzer reports
-    # NOT_INSTALLED there instead of failing the installation.
     "ropper>=1.13.13; python_version < '3.14'",
     "pwntools>=4.11",
     "angr>=9.2",
@@ -94,34 +106,87 @@ binary = [
     "construct>=2.10.68",
     "psutil>=5.9",
 ]
-# Blue Team adapters that need a Python library. Suricata and Lynis are system
-# programs. Checkov pins versions that conflict with other scanners, so install
-# it in its own environment (for example with pipx) and keep it on PATH.
-blue = [
-    "requests>=2.31",
-    "dpkt>=1.9.8",
-    "psutil>=5.9",
-    "PyYAML>=6.0",
+# All Red Team tools and the tools that both teams use
+red-team = [
+    "treatmind-security-engine[recon,network,web,api,infrastructure,auth,binary]",
+]
+# Suspicious files
+blue-team-malware = [
     "yara-python>=4.5",
     "yara-x>=1.0",
-    "pysigma>=1.0",
     "oletools>=0.60.2",
+]
+# Reputation and indicators
+blue-team-threat-intelligence = [
+    "requests>=2.31",
+]
+# Captures
+blue-team-network = [
+    "dpkt>=1.9.8",
+]
+# Alerts, detection rules and logs
+blue-team-siem = [
+    "requests>=2.31",
+    "pysigma>=1.0",
+    "PyYAML>=6.0",
+]
+# Memory, files and processes
+blue-team-forensics = [
     "volatility3>=2.8",
+    "psutil>=5.9",
+]
+# Cloud logs and definitions. Checkov gets an environment of its own.
+blue-team-cloud = []
+# Hardening and dependency checks
+blue-team-assessment = [
     "pip-audit>=2.7",
+]
+# Certificates
+blue-team-cryptography = [
     "cryptography>=42.0",
 ]
-reporting = ["reportlab>=4.4.9"]
-# Opt-in AI planner provider (Claude via the official Anthropic SDK). Installing
-# it never enables paid calls; TREATMIND_PLANNER_PROVIDER=anthropic does.
-ai = ["anthropic>=2.23"]
-sovereigneg = ["openai>=1.0"]
-all = [
-    "treatmind-security-engine[recon,network,web,api,infrastructure,auth,binary,blue,reporting,ai,sovereigneg]",
+# All Blue Team tools
+blue-team = [
+    "treatmind-security-engine[blue-team-malware,blue-team-threat-intelligence,blue-team-network,blue-team-siem,blue-team-forensics,blue-team-cloud,blue-team-assessment,blue-team-cryptography]",
 ]
-dev = [
+# Earlier name of blue-team
+blue = [
+    "treatmind-security-engine[blue-team]",
+]
+# PDF reports
+reporting = [
+    "reportlab>=4.4.9",
+]
+# PDF reports in the dashboard; the dashboard itself needs no package
+dashboard = [
+    "treatmind-security-engine[reporting]",
+]
+# Anthropic planning provider. Installing it never contacts it.
+ai = [
+    "anthropic>=2.23",
+]
+# SovereignEG planning provider. Installing it never contacts it.
+sovereigneg = [
+    "openai>=1.0",
+]
+# Everything except interface-inventory
+all = [
+    "treatmind-security-engine[red-team,blue-team,reporting,ai,sovereigneg]",
+]
+# Test suite
+testing = [
     "pytest>=7",
     "hypothesis>=6",
 ]
+# Build tools
+development = [
+    "build>=1.0",
+]
+# Test suite, under its earlier name
+dev = [
+    "treatmind-security-engine[testing]",
+]
+# END groups
 
 [project.scripts]
 treatmind-audit = "treatmind_security_engine.policy.audit_cli:main"
