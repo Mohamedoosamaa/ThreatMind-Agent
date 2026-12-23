@@ -8,9 +8,11 @@ tools\install_dependencies.py, which shows its plan, asks, and installs Python p
 environment inside this project. No firewall, network, DNS, service or registry setting is changed, and no
 script is downloaded.
 
+Windows blocks scripts by default. "-ExecutionPolicy Bypass" allows this one start and changes no setting.
+
 .EXAMPLE
-powershell -File tools\setup_windows.ps1 -DryRun
-powershell -File tools\setup_windows.ps1 -Groups blue_team
+powershell -ExecutionPolicy Bypass -File tools\setup_windows.ps1 -DryRun
+powershell -ExecutionPolicy Bypass -File tools\setup_windows.ps1 -Groups blue_team
 #>
 param(
     [string[]]$Groups = @('all'),
