@@ -21,9 +21,10 @@ export function toolsPage(page) {
     fill(results, h("p", { class: "muted small", role: "status" }, `${shown.length} of ${count(tools.length, "tool")}`), shown.length ? table([
       { label: "Tool", value: (item) => [toolLink(item.tool_id, item.name), h("span", { class: "sub" }, item.description)] },
       { label: "Team", value: (item) => h("span", { class: "team" }, TEAMS[item.team]) }, { label: "Category", value: (item) => item.category },
-      { label: "Version", value: (item) => item.version || "—", class: "nowrap" }, { label: "Installed", value: (item) => badge(item.installation_status) },
-      { label: "Ready", value: (item) => badge(item.readiness_status) }, { label: "Proven", value: (item) => item.verifying ? badge(item.verifying) : badge(item.operational_status) },
-      { label: "Last run", value: (item) => time(item.last_execution), class: "nowrap" }], shown, "Registered tools") : empty("No tools match", "Change or clear the filters."));
+      { label: "Version", value: (item) => item.version || "—", class: "nowrap" }, { label: "Installed", value: (item) => badge(item.installation_status) }, { label: "Registered", value: (item) => item.registration_status === "REGISTERED" ? "Yes" : "No" },
+      { label: "Ready", value: (item) => [badge(item.readiness_status), item.readiness_status === "REQUIRES_CONFIGURATION" && h("span", { class: "sub" }, item.readiness_reason)] }, { label: "Proven", value: (item) => [item.verifying ? badge(item.verifying) : badge(item.operational_status), item.operational_status === "FAILED" && h("span", { class: "sub" }, item.operational_reason)] },
+      { label: "Now", value: (item) => item.execution_status === "RUNNING" ? badge("RUNNING") : "Idle" },
+      { label: "Last run", value: (item) => item.last_execution ? [time(item.last_execution), h("span", { class: "sub" }, lastResult(item))] : "Never", class: "nowrap" }], shown, "Registered tools") : empty("No tools match", "Change or clear the filters."));
   };
   const main = region(() => get("/api/v1/tools"), (data) => {
     tools = data.items;
@@ -34,7 +35,7 @@ export function toolsPage(page) {
         select("Proven", [["", "All"], ...["OPERATIONAL", "FAILED", "NOT_VERIFIED", "NEVER_TESTED"].map((value) => [value, statusText(value)])], set("operational"), filters.operational).node]);
     }
     const s = data.summary;
-    fill(summary, h("div", { class: "tiles" }, tile("Registered", s.registered, `${s.red} red, ${s.blue} blue, ${s.shared} both`), tile("Installed", s.installed), tile("Ready", s.ready), tile("Proven to work", s.operational, s.verification_failed ? `${s.verification_failed} failed their test` : null),
+    fill(summary, h("div", { class: "tiles" }, tile("Registered", s.registered, `${s.red} red, ${s.blue} blue, ${s.shared} both`), tile("Installed", s.installed), tile("Ready", s.ready), tile("Proven to work", s.operational, s.verification_failed ? `On this machine; ${s.verification_failed} failed their test` : "On this machine"),
       tile("Need configuration", s.requires_configuration), tile("Off by policy", s.readiness.DISABLED || 0)));
     draw();
     return summary;
@@ -50,6 +51,12 @@ export function toolsPage(page) {
   return main.refresh();
 }
 
+/** The outcome of the newest run, from the time of the last success, failure and skip. */
+function lastResult(item) {
+  const [name] = [["Completed", item.last_success], ["Failed", item.last_failure], ["Skipped", item.last_skipped]].filter(([, when]) => when).sort((a, b) => b[1].localeCompare(a[1]))[0] || ["Not finished"];
+  return item.execution_status === "RUNNING" ? "Running" : name;
+}
+
 export function toolPage(page, toolId) {
   const main = region(() => get("/api/v1/tools/" + encodeURIComponent(toolId)), (tool) => {
     page.title(tool.name);
@@ -58,7 +65,7 @@ export function toolPage(page, toolId) {
     const requirement = { package: "Python package", program: "Program", setting: "Setting", credential: "Credential", privilege: "Privilege" };
     const latest = tool.verifications[0];
     return [h("p", {}, tool.description),
-      h("div", { class: "tiles" }, tile("Installation", badge(tool.installation_status)), tile("Configuration", badge(tool.configuration_status)), tile("Execution policy", tool.policy_status === "ENABLED" ? badge("ENABLED") : badge("DISABLED")),
+      h("div", { class: "tiles" }, tile("Installation", badge(tool.installation_status)), tile("Registration", badge(tool.registration_status)), tile("Configuration", badge(tool.configuration_status)), tile("Execution policy", tool.policy_status === "ENABLED" ? badge("ENABLED") : badge("DISABLED")),
         tile("Readiness", badge(tool.readiness_status)), tile("Controlled test", badge(tool.operational_status)), tile("Now", badge(tool.execution_status))),
       h("div", { class: "columns" },
         panel("Status", "", h("ul", { class: "list" }, h("li", {}, h("h3", {}, "Readiness"), h("p", { class: "muted" }, tool.readiness_reason)), h("li", {}, h("h3", {}, "Controlled test"), h("p", { class: "muted" }, tool.operational_reason)),
@@ -67,10 +74,10 @@ export function toolPage(page, toolId) {
           ["Target types", tool.target_types.map(targetType).join(", ")], ["Network use", NETWORK[tool.network_access] || tool.network_access], ["Time limit", duration(tool.timeout_seconds)], ["Risk class", sentence(tool.safety)], ["Runs on", tool.platforms.map((item) => ({ linux: "Linux", darwin: "macOS", win32: "Windows" })[item] || item).join(", ")], tool.notes && ["Notes", tool.notes]])),
         panel("Requirements", "", tool.requirements.length || tool.optional_settings.length ? h("ul", { class: "list" }, tool.requirements.map((item) => h("li", { class: "spread" }, h("span", {}, h("code", {}, item.name), h("span", { class: "muted small" }, " " + requirement[item.kind])), badgeText(item.present ? "Present" : "Missing", item.present ? "good" : "warn"))),
           tool.optional_settings.map((item) => h("li", { class: "spread" }, h("span", {}, h("code", {}, item.name), h("span", { class: "muted small" }, " Optional setting")), badgeText(item.present ? "Set" : "Default in use", "")))) : h("p", { class: "muted" }, "Nothing beyond TreatMind itself.")),
-        panel("Activity in assessments", "", facts([["Runs", tool.run_counts.started], ["Completed", tool.run_counts.completed], ["Failed", tool.run_counts.failed], ["Skipped", tool.run_counts.skipped], ["Last run", time(tool.last_execution)], ["Last success", time(tool.last_success)], ["Last failure", time(tool.last_failure)]]))),
+        panel("Activity in assessments", "", facts([["Runs", tool.run_counts.started], ["Completed", tool.run_counts.completed], ["Failed", tool.run_counts.failed], ["Skipped", tool.run_counts.skipped], ["Last result", tool.last_execution ? lastResult(tool) : "Never run"], ["Last run", time(tool.last_execution)], ["Last success", time(tool.last_success)], ["Last failure", time(tool.last_failure)]]))),
       h("section", { class: "stack" }, h("h2", {}, "Controlled tests"), h("p", { class: "muted" }, tool.verification_expected ? "The real tool runs on built-in sample data. Expected: " + tool.verification_expected : "No controlled test exists for this tool."),
         tool.verifications.length ? table([{ label: "Finished", value: (item) => time(item.finished_at), class: "nowrap" }, { label: "Result", value: (item) => badge(item.outcome) }, { label: "Details", value: (item) => [item.reason, item.finding_titles.length ? h("span", { class: "sub" }, "Found: " + item.finding_titles.join(", ")) : null] },
-          { label: "Version", value: (item) => item.version || "—" }, { label: "Took", value: (item) => duration(item.duration_seconds), class: "number" }], tool.verifications, "Controlled tests") : empty("Never tested here", "Run the controlled test to prove that this tool works on this machine."),
+          { label: "Version", value: (item) => item.version || "—" }, { label: "Ran on", value: (item) => item.runtime || "Not recorded" }, { label: "Took", value: (item) => duration(item.duration_seconds), class: "number" }], tool.verifications, "Controlled tests") : empty("Never tested here", "Run the controlled test to prove that this tool works on this machine."),
         latest && h("details", { class: "table-view" }, h("summary", {}, "Latest test record"), json(latest))),
       h("section", { class: "stack" }, h("h2", {}, "Recent runs"), tool.runs.length ? table([{ label: "Finished", value: (item) => time(item.timestamp), class: "nowrap" }, { label: "Assessment", value: (item) => assessmentLink(item.assessment_id) }, { label: "Result", value: (item) => badge(item.status || "FAILED") },
         { label: "Findings", value: (item) => item.finding_count ?? "—", class: "number" }, { label: "Took", value: (item) => duration(item.duration_seconds), class: "number" }], tool.runs, "Recent runs") : empty("No runs yet", "This tool has not been used in an assessment."))];

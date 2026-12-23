@@ -58,6 +58,7 @@ class VerificationResult:
     duration_seconds: float = 0.0
     started_at: str = ""
     finished_at: str = ""
+    runtime: str = ""            # readable form of where it ran; ``environment`` is the exact fingerprint
 
     def to_dict(self) -> dict[str, Any]:
         return {**self.__dict__, "finding_titles": list(self.finding_titles)}
@@ -486,7 +487,8 @@ def verify_tool(tool_id: str, *, allow_external: bool = False) -> VerificationRe
     operation = definition.supported_operation_ids[0]
     case = CASES.get(tool_id)
     base = {"tool_id": tool_id, "operation_id": operation, "environment": environment_fingerprint(tool_id),
-            "version": tool_version(tool_id), "started_at": _now(), "expected": case.expected if case else ""}
+            "version": tool_version(tool_id), "started_at": _now(),
+            "runtime": f"Python {platform.python_version()} on {platform.system()}", "expected": case.expected if case else ""}
 
     def result(outcome, reason, **values):
         return VerificationResult(outcome=outcome, reason=reason, finished_at=_now(), **{**base, **values})

@@ -132,7 +132,7 @@ class ToolCatalog:
             "execution_status": "RUNNING" if running else "IDLE", "running_in": running,
             "last_verified_at": verification["finished_at"] if verification and outcome != "SKIPPED" else None,
             "last_execution": activity.get("last_execution"), "last_success": activity.get("last_success"),
-            "last_failure": activity.get("last_failure"),
+            "last_failure": activity.get("last_failure"), "last_skipped": activity.get("last_skipped"),
             "run_counts": {"started": activity.get("started_count", 0), "completed": activity.get("completed_count", 0),
                            "failed": activity.get("failed_count", 0), "skipped": activity.get("skipped_count", 0)}})
         return value

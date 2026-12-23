@@ -23,7 +23,7 @@ Open `http://127.0.0.1:8765/` and sign in with the token. Files to analyze go in
 - Some tools are separate programs: `sudo apt-get install nmap tshark suricata lynis`. Install Checkov in its own virtual
   environment and add it to `PATH`, because its dependencies conflict with other tools.
 
-More: [Tool status report](docs/TOOL_STATUS_REPORT.md), [Platform architecture](docs/PLATFORM_ARCHITECTURE.md),
+More: [Requirements status](docs/REQUIREMENTS_STATUS.md) (what is still open), [Tool status report](docs/TOOL_STATUS_REPORT.md), [Platform architecture](docs/PLATFORM_ARCHITECTURE.md),
 [Audit and roadmap](docs/AUDIT_AND_ROADMAP.md).
 
 ## Install
@@ -42,7 +42,7 @@ libraries are optional extras; a scanner whose library is absent reports `NOT_IN
 |---|---|
 | `recon` | dnspython, python-whois, ipwhois, tldextract, shodan, censys |
 | `network` | python-nmap, scapy, pyshark, dpkt, netaddr |
-| `interface-inventory` | netifaces (native build; not part of `all`) |
+| `interface-inventory` | netifaces (built from source, needs a C compiler; not part of `all`) |
 | `web` | requests, httpx, aiohttp, beautifulsoup4, selenium, playwright, wafw00f, mitmproxy |
 | `api` | requests, PyYAML, schemathesis |
 | `infrastructure` | impacket, ldap3 |

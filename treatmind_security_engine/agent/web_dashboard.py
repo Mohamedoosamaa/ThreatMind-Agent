@@ -33,6 +33,12 @@ from .schemas import thaw_json, validate_identifier
 _PLATFORM_CONTROLLER = RuntimeDashboardController
 
 
+def _action_name(path: str) -> str:
+    """The kind of a state-changing request, without its identifiers: ``assessments.cancel``."""
+    parts = path[len("/api/v1/"):].strip("/").split("/")
+    return ".".join((parts[0], parts[-1])) if len(parts) > 1 else parts[0] + ".start"
+
+
 def _unique_object(pairs):
     result = {}
     for key, value in pairs:
@@ -237,6 +243,7 @@ class _DashboardHTTPServer(ThreadingHTTPServer):
             from .platform_api import PlatformAPI
             self.api = PlatformAPI(platform)
         self.event_stream_slots = BoundedSemaphore(self.maximum_event_streams)
+        self.live_streams = 0
         self.stream_slots = BoundedSemaphore(8)
         self.controller = controller
         self.capability_service = capability_service
@@ -244,6 +251,8 @@ class _DashboardHTTPServer(ThreadingHTTPServer):
         self.sessions: dict[str, dict[str, Any]] = {}
         self.login_challenges: dict[str, dict[str, Any]] = {}
         super().__init__(address, handler)
+        if platform is not None:
+            platform.attach_server(self)
 
     def server_close(self):
         try:
@@ -723,6 +732,8 @@ def create_dashboard_server(database: str | Path, *, host: str = "127.0.0.1", po
 
         def _report(self, event_type: str, status: str, severity: EventSeverity = EventSeverity.INFO, **payload) -> None:
             if self.server.platform is not None:
+                if event_type == "api.request_failed":
+                    self.server.platform.request_failures.append(time.monotonic())
                 self.server.platform.publish_limited(event_type, "dashboard.server", status=status, severity=severity,
                                                      payload=payload)
 
@@ -752,8 +763,12 @@ def create_dashboard_server(database: str | Path, *, host: str = "127.0.0.1", po
                     if not self.server.event_stream_slots.acquire(blocking=False):
                         raise ApiError(503, "Too many live connections are open. Close another dashboard tab.")
                     try:
+                        with self.server.auth_lock:
+                            self.server.live_streams += 1
                         stream_events(self, api, values, self._session_valid)
                     finally:
+                        with self.server.auth_lock:
+                            self.server.live_streams -= 1
                         self.server.event_stream_slots.release()
                     return
                 report = parsed.path[len(PREFIX):].split("/")
@@ -806,6 +821,9 @@ def create_dashboard_server(database: str | Path, *, host: str = "127.0.0.1", po
                 except ValueError:
                     raise ApiError(400, "The request is not valid JSON.") from None
                 status, value = self.server.api.post(parsed.path, body)
+                assessment_id = value.get("assessment_id") if isinstance(value, dict) else None
+                self.server.platform.publish("api.action_accepted", "dashboard.server", status="ACCEPTED", assessment_id=assessment_id,
+                                             payload={"action": _action_name(parsed.path), "http_status": status})
                 self._json(status, value)
             except ApiError as exc:
                 self._report("api.request_rejected", "REJECTED", EventSeverity.WARNING, endpoint=parsed.path[:120],

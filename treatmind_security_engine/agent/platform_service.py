@@ -2,7 +2,10 @@
 from __future__ import annotations
 
 import os
+import platform as host
 import shutil
+import socket
+from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from pathlib import Path
@@ -19,6 +22,7 @@ from ..policy.models import PolicyDecisionType
 from ..registry.service import ToolRegistry
 from ..verification.runner import CASES, VerificationCancelled, VerificationResult, verify_in_subprocess
 from .platform_store import PlatformStore
+from .runtime import SCHEMA_VERSION
 from .tool_catalog import ToolCatalog
 
 LOW_DISK_BYTES = 200 * 1024 * 1024
@@ -33,6 +37,7 @@ class PlatformService:
     READINESS_INTERVAL_SECONDS = 60.0
     RETENTION_INTERVAL_SECONDS = 3600.0
     MAXIMUM_QUEUED_VERIFICATIONS = 128
+    API_FAILURE_WINDOW_SECONDS = 300.0
     REPEATED_EVENT_LIMIT = 20        # per type and minute, so failed requests cannot flood the log
 
     def __init__(self, database: str | Path, registry: ToolRegistry, policy: ExecutionPolicyConfig, *, controller=None,
@@ -49,7 +54,7 @@ class PlatformService:
             self.events.close()
             raise
         self.catalog = ToolCatalog(registry, policy, self.store)
-        self._lock = RLock()
+        self._lock, self._checking = RLock(), RLock()
         self._verifying: dict[str, str] = {}
         self._workers = ThreadPoolExecutor(verification_workers, thread_name_prefix="treatmind-verification")
         self._stop = Event()
@@ -59,7 +64,8 @@ class PlatformService:
         self._monitor: Thread | None = None
         self._bus_token = None
         self.publish_errors = 0
-        self.extra_checks: list[Any] = []
+        self.server = None
+        self.request_failures: deque[float] = deque(maxlen=100)
 
     # ---- lifecycle
     def start(self) -> None:
@@ -72,8 +78,30 @@ class PlatformService:
             runtime.adapter.decision_observer = self._policy_decided
         self.publish("system.started", "platform.service", status="STARTED",
                      payload={"registered_tools": len(self.registry.definitions()), "assessments_enabled": runtime is not None})
+        self.publish("database.opened", "platform.store", status="READY",
+                     payload={"size_bytes": self._database_bytes(), "schema_version": SCHEMA_VERSION, "stored_events": self.events.position()["count"]})
+        if runtime is not None:
+            planner = self.planner_status()
+            self.publish("engine.started", "security.engine", status="READY",
+                         payload={"scanners": len(runtime.adapter.engine.plugin_manager.names()), "time_limits_enforced": runtime.adapter.timeouts_enforced})
+            self.publish("agent.started", "agent.runtime", status="READY",
+                         payload={"planner": "ai_provider" if planner["provider"] != "none" else "rules", "provider": planner["provider"]})
         self._monitor = Thread(target=self._run, name="treatmind-health", daemon=True)
         self._monitor.start()
+
+    def attach_server(self, server) -> None:
+        """Include the HTTP server and its live connections in the health checks."""
+        self.server = server
+        with self._lock:
+            self._health = None
+
+    def _database_bytes(self) -> int:
+        return sum(item.stat().st_size for item in self.database.parent.glob(self.database.name + "*") if item.is_file())
+
+    @staticmethod
+    def environment() -> dict[str, str]:
+        """Where controlled tests run. A tool proven elsewhere does not count here."""
+        return {"python": host.python_version(), "system": host.system()}
 
     @property
     def runtime(self):
@@ -214,6 +242,12 @@ class PlatformService:
             self.publish_errors += 1
             return
         previous, self._readiness = self._readiness, current
+        if previous is None:
+            # After a restart, compare with what the last run saw, so that a change made in between is reported too.
+            stored = self.events.query(limit=1, event_type="tool.discovery_finished")
+            previous = stored[0]["payload"].get("readiness") if stored else None
+            self.publish("tool.discovery_finished", "registry.availability", status="COMPLETED",
+                         payload={"tools": len(current), "ready": sum(item == "READY" for item in current.values()), "readiness": current})
         for tool_id, status in current.items():
             if previous is not None and previous.get(tool_id) != status:
                 self.publish("tool.readiness_changed", "registry.availability", tool_id=tool_id, status=status,
@@ -221,22 +255,23 @@ class PlatformService:
                              payload={"previous": previous.get(tool_id), "current": status})
 
     def _checks(self) -> list[dict[str, Any]]:
+        """Check every part. ``required`` parts decide whether the platform works; optional ones only add to it."""
         checks = []
+        assesses = self.runtime is not None  # a read-only dashboard needs no engine, agent or runtime
 
-        def add(component, name, action):
+        def add(component, name, action, required=True):
             started = monotonic()
             try:
                 status, message = action()
             except Exception as exc:
                 status, message = "FAILED", f"The check failed ({type(exc).__name__})."
-            checks.append({"component": component, "name": name, "status": status, "message": message,
+            checks.append({"component": component, "name": name, "required": required, "status": status, "message": message,
                            "duration_ms": round((monotonic() - started) * 1000, 1)})
 
         def database():
             with self.store._lock:
                 answer = self.store._connection.execute("PRAGMA quick_check(1)").fetchone()[0]
-            size = sum(item.stat().st_size for item in self.database.parent.glob(self.database.name + "*") if item.is_file())
-            return ("HEALTHY", f"Readable and consistent, {size / 1048576:.1f} MB.") if answer == "ok" else (
+            return ("HEALTHY", f"Readable and consistent, {self._database_bytes() / 1048576:.1f} MB.") if answer == "ok" else (
                 "FAILED", "SQLite reported a consistency problem.")
 
         def event_log():
@@ -245,9 +280,34 @@ class PlatformService:
             return ("DEGRADED", message + f" {self.publish_errors} event(s) could not be written.") if self.publish_errors else (
                 "HEALTHY", message)
 
+        def api():
+            with socket.create_connection(self.server.server_address[:2], timeout=2):
+                pass
+            now = monotonic()
+            failures = sum(now - moment < self.API_FAILURE_WINDOW_SECONDS for moment in tuple(self.request_failures))
+            return ("DEGRADED", f"{failures} request(s) failed with an internal error in the last 5 minutes.") if failures else (
+                "HEALTHY", "Accepting connections; no internal errors in the last 5 minutes.")
+
+        def stream():
+            used, limit = self.server.live_streams, self.server.maximum_event_streams
+            message = f"{used} of {limit} live connections in use."
+            return ("DEGRADED", message + " New dashboard tabs get no live updates.") if used >= limit else ("HEALTHY", message)
+
+        def engine():
+            loaded = set(self.runtime.adapter.engine.plugin_manager.names())
+            missing = sorted(item.tool_id for item in self.registry.definitions() if self.registry.scanner_id(item.tool_id) not in loaded)
+            if missing:
+                return "FAILED", "Registered tools without a scanner: " + ", ".join(missing[:10]) + "."
+            return "HEALTHY", f"{len(loaded)} scanners loaded, one for every registered tool."
+
+        def agent():
+            settings = self.planner_status()
+            if not settings["available"]:
+                return "FAILED", "No planner is attached, so assessments cannot be planned."
+            return "HEALTHY", ("Plans with the built-in rules." if settings["provider"] == "none" else
+                               "Plans with the AI provider" + (", and with the built-in rules if it fails." if settings["provider_fallback"] else "."))
+
         def runtime():
-            if self.runtime is None:
-                return "NOT_CONFIGURED", "This dashboard is read-only; assessments cannot be started."
             if self.runtime.observer_errors:
                 return "DEGRADED", f"{self.runtime.observer_errors} finding record(s) could not be stored."
             errors = len(self.runtime.event_bus.subscriber_errors)
@@ -256,48 +316,94 @@ class PlatformService:
             return "HEALTHY", "Accepting assessments."
 
         def isolation():
-            if self.runtime is not None and not self.runtime.adapter.timeouts_enforced:
+            if not self.runtime.adapter.timeouts_enforced or not isolation_available():
                 return "DEGRADED", "Tool time limits are not enforced on this system."
-            return ("HEALTHY", "Tools run in separate processes with enforced time limits.") if isolation_available() else (
-                "DEGRADED", "Process isolation is not available.")
+            return "HEALTHY", "Tools run in separate processes with enforced time limits."
 
-        def planner():
+        def provider():
             settings = self.planner_status()
             if settings["error"]:
-                return "DEGRADED", "The AI provider is misconfigured: " + settings["error"]
+                return "DEGRADED", "An AI provider was requested but is misconfigured: " + settings["error"]
             if settings["provider"] == "none":
-                return "NOT_CONFIGURED", "No AI provider is configured. The rule-based planner is used."
-            return "HEALTHY", f"AI provider '{settings['provider']}' is configured. No test request was sent."
+                return "NOT_CONFIGURED", "Optional and not set up. The agent plans with the built-in rules."
+            # Having a key proves nothing, so only a plan made since this start counts.
+            used = next((item for item in self.store.planning_activity(5)
+                         if item["provider_configured"] and item["timestamp"] >= self.started_at), None)
+            if used is None:
+                return "NOT_VERIFIED", f"'{settings['provider']}' is configured but has not answered a request since the start."
+            if used["provider_assisted"]:
+                return "HEALTHY", f"'{settings['provider']}' made the most recent plan."
+            return "DEGRADED", f"'{settings['provider']}' failed for the most recent plan ({used['fallback_reason_code']}). The built-in rules were used."
+
+        def tools():
+            items = self.catalog.tools()
+            ready = [item for item in items if item["readiness_status"] == "READY"]
+            broken = [item["name"] for item in ready if item["operational_status"] == "FAILED"]
+            if not ready:
+                return "FAILED", f"None of the {len(items)} tools is ready, so no assessment can run."
+            message = f"{len(ready)} of {len(items)} tools are ready."
+            return ("DEGRADED", message + f" Failed their last controlled test: {', '.join(broken[:5])}" + ("." if len(broken) <= 5 else ", and more.")
+                    ) if broken else ("HEALTHY", message)
 
         def disk():
             free = shutil.disk_usage(self.database.parent).free
             return ("HEALTHY" if free >= LOW_DISK_BYTES else "DEGRADED"), f"{free / 1073741824:.1f} GB free."
 
-        def tools():
-            summary = self.catalog.summary(self.catalog.tools())
-            message = (f"{summary['ready']} of {summary['total']} tools are ready; {summary['operational']} proven by a "
-                       "controlled run.")
-            return ("HEALTHY" if summary["ready"] else "DEGRADED"), message
-
+        if self.server is not None:
+            add("api", "Backend API", api)
         add("database", "Database", database)
-        add("event_log", "Event log", event_log)
-        add("runtime", "Assessment runtime", runtime)
-        add("isolation", "Tool isolation", isolation)
-        add("planner", "AI planner", planner)
-        add("tools", "Tool readiness", tools)
+        add("event_log", "Event service", event_log)
+        if self.server is not None:
+            add("stream", "Live event stream", stream)
+        if assesses:
+            add("engine", "Assessment engine", engine)
+            add("agent", "Agent planner", agent)
+            add("runtime", "Assessment runtime", runtime)
+            add("isolation", "Tool isolation", isolation)
+            add("tools", "Tools", tools)
+        else:
+            add("runtime", "Assessments", lambda: ("NOT_CONFIGURED", "This dashboard is read-only by choice. Assessments cannot be started."), False)
         add("storage", "Disk space", disk)
-        for component, name, action in self.extra_checks:
-            add(component, name, action)
+        if assesses:
+            add("ai_provider", "AI provider", provider, False)
         return checks
+
+    @staticmethod
+    def overall_health(checks: list[dict[str, Any]]) -> tuple[str, str]:
+        """Combine the checks into one status and a sentence that explains it.
+
+        FAILED: a required part failed. DEGRADED: a required part is impaired, or an optional part that was set
+        up does not work. An optional part that is not set up or not yet used changes nothing, but is named.
+        """
+        failed = [item["name"] for item in checks if item["required"] and item["status"] == "FAILED"]
+        impaired = [item["name"] for item in checks if item["status"] in ("FAILED", "DEGRADED") and item["name"] not in failed]
+        required = [item for item in checks if item["required"]]
+        unused = [f"{item['name']} {item['status'].replace('_', ' ').lower()}" for item in checks
+                  if not item["required"] and item["status"] in ("NOT_CONFIGURED", "NOT_VERIFIED")]
+        if failed:
+            status, text = "FAILED", "Not working: " + ", ".join(failed) + "."
+            text += " Impaired: " + ", ".join(impaired) + "." if impaired else ""
+        elif impaired:
+            status, text = "DEGRADED", "Needs attention: " + ", ".join(impaired) + "."
+        else:
+            status, text = "HEALTHY", f"All {len(required)} required parts work."
+        return status, text + (" Optional: " + ", ".join(unused) + "." if unused else "")
 
     def health(self, *, refresh: bool = False) -> dict[str, Any]:
         with self._lock:
             if self._health is not None and not refresh:
                 return self._health
+        # One check at a time, so that a slow older check cannot overwrite a newer result.
+        with self._checking:
+            return self._check_health()
+
+    def _check_health(self) -> dict[str, Any]:
+        server = self.server
         checks = self._checks()
-        statuses = {item["status"] for item in checks}
-        overall = "FAILED" if "FAILED" in statuses else "DEGRADED" if "DEGRADED" in statuses else "HEALTHY"
-        value = {"status": overall, "checked_at": _now(), "started_at": self.started_at,
+        if self.server is not server:  # the HTTP server was attached meanwhile, so its checks are missing
+            checks = self._checks()
+        overall, summary = self.overall_health(checks)
+        value = {"status": overall, "summary": summary, "checked_at": _now(), "started_at": self.started_at,
                  "uptime_seconds": round(monotonic() - self._started), "interval_seconds": self.HEALTH_INTERVAL_SECONDS,
                  "components": checks}
         with self._lock:
@@ -306,8 +412,7 @@ class PlatformService:
         for item in checks:
             old = before.get(item["component"])
             if (old is not None and old != item["status"]) or (old is None and item["status"] in ("FAILED", "DEGRADED")):
-                self.publish("system.health_changed", "platform.health", status=item["status"] if item["status"] != "NOT_CONFIGURED"
-                             else "REQUIRES_CONFIGURATION",
+                self.publish("system.health_changed", "platform.health", status="REQUIRES_CONFIGURATION" if item["status"] == "NOT_CONFIGURED" else item["status"],
                              severity={"FAILED": EventSeverity.ERROR, "DEGRADED": EventSeverity.WARNING}.get(item["status"], EventSeverity.INFO),
                              payload={"check": item["component"], "previous": old, "current": item["status"], "message": item["message"]})
         return value

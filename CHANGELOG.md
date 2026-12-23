@@ -1,8 +1,8 @@
 # Changelog
 
-## Platform completion
+## Platform work: brief phases 0 to 8 and 15
 
-Details: `docs/AUDIT_AND_ROADMAP.md`, `docs/PLATFORM_ARCHITECTURE.md`, `docs/TOOL_STATUS_REPORT.md`.
+Phases 9 to 14 of the brief were not received; see `docs/REQUIREMENTS_STATUS.md`. Details: `docs/AUDIT_AND_ROADMAP.md`, `docs/PLATFORM_ARCHITECTURE.md`, `docs/TOOL_STATUS_REPORT.md`.
 
 ### Added
 
@@ -12,6 +12,9 @@ Details: `docs/AUDIT_AND_ROADMAP.md`, `docs/PLATFORM_ARCHITECTURE.md`, `docs/TOO
 - `/api/v1` interface and a rebuilt dashboard at `/app/`.
 - Dashboard options `--evidence-directory`, `--enable-operation`, `--allow-external-verification`,
   `--event-retention-days` and `--maximum-events`.
+- System health with required and optional parts. An AI provider that is not set up does not lower the status and is named.
+- Events for the start of the database, engine and agent, for tool discovery, and for accepted requests.
+- Browser tests for the dashboard.
 - Optional collection of cleaned tool output as evidence. The dashboard turns it on.
 
 ### Changed

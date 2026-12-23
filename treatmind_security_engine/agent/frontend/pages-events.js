@@ -13,7 +13,7 @@ const LABELS = {
   "tool.verification_started": "Test started", "tool.verification_finished": "Test finished", "tool.readiness_changed": "Readiness changed", "evidence.collected": "Evidence stored", "finding.created": "Finding reported",
   "risk.updated": "Risk updated", "report.generated": "Report generated", "capability.inspected": "Tools checked", "capability.unavailable": "Tool unavailable", "capability.misconfigured": "Tool needs configuration",
   "fallback.tool_selected": "Substitute tool chosen", "fallback.tool_rejected": "Substitute tool rejected", "coverage.reported": "Coverage recorded", "coverage.reduced": "Coverage reduced",
-  "system.started": "Dashboard started", "system.stopped": "Dashboard stopped", "system.health_changed": "Health changed", "events.pruned": "Old events removed", "auth.login_succeeded": "Signed in", "auth.login_failed": "Sign-in failed",
+  "database.opened": "Database opened", "engine.started": "Engine started", "agent.started": "Agent started", "tool.discovery_finished": "Tools discovered", "api.action_accepted": "Request accepted", "system.started": "Dashboard started", "system.stopped": "Dashboard stopped", "system.health_changed": "Health changed", "events.pruned": "Old events removed", "auth.login_succeeded": "Signed in", "auth.login_failed": "Sign-in failed",
   "auth.logout": "Signed out", "api.request_rejected": "Request rejected", "api.request_failed": "Request failed" };
 export const eventLabel = (type) => LABELS[type] || sentence(type);
 
@@ -26,6 +26,11 @@ export function eventText(event) {
     case "finding.created": return sentence(data.severity) + " severity";
     case "risk.updated": return `Score ${Math.round(data.risk_score)}, ${sentence(data.risk_level).toLowerCase()}`;
     case "plan.source": return data.provider_assisted ? "By the AI provider" : data.provider_fallback_used ? "By rules, after the AI provider failed" : "By rules";
+    case "database.opened": return `${count(data.stored_events, "event")} stored`;
+    case "engine.started": return `${count(data.scanners, "scanner")} loaded`;
+    case "agent.started": return data.planner === "rules" ? "Planning with the built-in rules" : "Planning with " + data.provider;
+    case "tool.discovery_finished": return `${data.ready} of ${data.tools} ready`;
+    case "api.action_accepted": return sentence(data.action);
     case "policy.blocked": return data.explanation || sentence(data.reason_code);
     case "tool.verification_finished": return data.reason;
     case "tool.readiness_changed": return `${sentence(data.previous)} to ${sentence(data.current).toLowerCase()}`;
@@ -48,12 +53,12 @@ export function openEvent(event) {
   h("div", { class: "stack" }, h("h3", {}, "Recorded data"), Object.keys(event.payload).length ? json(event.payload) : h("p", { class: "muted" }, "This event carries no extra data.")));
 }
 
-export function eventFeed(events) {
-  return h("ul", { class: "feed" }, events.map((event) => h("li", {}, h("button", { type: "button", onclick: () => openEvent(event) }, time(event.timestamp),
+export function eventFeed(events, isNew = () => false) {
+  return h("ul", { class: "feed" }, events.map((event) => h("li", { class: isNew(event) && "new" }, h("button", { type: "button", onclick: () => openEvent(event) }, time(event.timestamp),
     h("span", { class: "severity " + event.severity }, sentence(event.severity)), h("span", { class: "text" }, eventLabel(event.event_type), event.tool_id && [": ", h("strong", {}, event.tool_id)], " ", h("span", { class: "sub" }, eventText(event)))))));
 }
 
-const COMPONENTS = ["agent.runtime", "policy.engine", "verification.runner", "registry.availability", "platform.health", "platform.service", "dashboard.server", "events.service"];
+const COMPONENTS = ["agent.runtime", "security.engine", "platform.store", "policy.engine", "verification.runner", "registry.availability", "platform.health", "platform.service", "dashboard.server", "events.service"];
 const SEVERITY_OPTIONS = [["", "All"], ["INFO", "Information"], ["WARNING", "Warning"], ["ERROR", "Error"], ["CRITICAL", "Critical"]];
 
 export function livePage(page) {
@@ -61,11 +66,15 @@ export function livePage(page) {
   const shows = (event) => (!filters.severity || event.severity === filters.severity) && (!filters.component || event.component === filters.component)
     && (!filters.assessment_id || (event.assessment_id || "").includes(filters.assessment_id)) && (!filters.tool_id || (event.tool_id || "").includes(filters.tool_id.toLowerCase()));
   let frozen = null, events = [], waiting = 0;
-  const feed = h("div"), status = h("p", { class: "muted small", role: "status" });
+  const fresh = new Set();  // log positions that arrived since the last drawing
+  const feed = h("div"), trouble = h("div"), status = h("p", { class: "muted small", role: "status" });
   const draw = () => {
     const shown = (frozen || events).filter(shows).slice(0, 200);
-    fill(feed, shown.length ? eventFeed(shown) : h("p", { class: "muted", style: { padding: "0 1rem 1rem" } }, events.length ? "No events match the filters." : "Waiting for the first event."));
+    fill(feed, shown.length ? eventFeed(shown, (event) => fresh.has(event.log_id)) : h("p", { class: "muted", style: { padding: "0 1rem 1rem" } }, events.length ? "No events match the filters." : "Waiting for the first event."));
     status.textContent = frozen ? `Paused. ${count(waiting, "new event")} waiting. Events are still being recorded.` : `Showing ${count(shown.length, "event")}. New events appear at the top.`;
+    fresh.clear();
+    const problems = events.filter((event) => ["WARNING", "ERROR", "CRITICAL"].includes(event.severity)).slice(0, 5);
+    fill(trouble, problems.length ? eventFeed(problems) : h("p", { class: "muted", style: { padding: "0 1rem 1rem" } }, "None in the events shown here."));
   };
   const pause = h("button", { class: "button", type: "button", "aria-pressed": "false", onclick: () => {
     frozen = frozen ? null : [...events];
@@ -87,10 +96,11 @@ export function livePage(page) {
   page.root.append(h("div", { class: "columns wide-left" },
     h("section", { class: "panel flush" }, h("div", { class: "panel-head" }, h("h2", {}, "Live events"), pause, status), h("div", { class: "filters", style: { padding: "0 1rem 1rem" } }, select("Severity", SEVERITY_OPTIONS, set("severity")).node,
       select("Component", [["", "All"], ...COMPONENTS.map((item) => [item, item])], set("component")).node, search("Tool", "Tool ID", set("tool_id")).node, search("Assessment", "Assessment ID", set("assessment_id")).node), feed),
-    h("div", { class: "stack" }, panel("Connection", "", connected), now.node)));
+    h("div", { class: "stack" }, panel("Connection", "", connected), now.node, h("section", { class: "panel flush" }, h("div", { class: "panel-head" }, h("h2", {}, "Latest warnings and errors")), trouble))));
   page.onEvent((event) => {
     if (!event) return;
     events = [event, ...events].slice(0, 500);
+    fresh.add(event.log_id);
     if (frozen) waiting += 1;
     draw();
   });
@@ -119,7 +129,7 @@ export function eventsPage(page) {
   let hours = "24";
   page.root.append(chart.node, h("div", { class: "filters" }, select("Period in chart", [["24", "24 hours"], ["72", "3 days"], ["168", "7 days"]], (value) => { hours = value; chart.refresh(); }).node, select("Severity", SEVERITY_OPTIONS, set("severity"), filters.severity).node,
     select("Component", [["", "All"], ...COMPONENTS.map((item) => [item, item])], set("component"), filters.component).node,
-    select("Type", [["", "All"], ["assessment.*", "Assessments"], ["tool.*", "Tools"], ["policy.*", "Policy"], ["agent.*", "Planner"], ["finding.*", "Findings"], ["evidence.*", "Evidence"], ["report.*", "Reports"], ["system.*", "System"], ["auth.*", "Sign-in"], ["api.*", "Requests"]], set("event_type"), filters.event_type).node,
+    select("Type", [["", "All"], ["assessment.*", "Assessments"], ["tool.*", "Tools"], ["policy.*", "Policy"], ["agent.*", "Planner"], ["finding.*", "Findings"], ["evidence.*", "Evidence"], ["report.*", "Reports"], ["system.*", "System"], ["database.*", "Database"], ["engine.*", "Engine"], ["auth.*", "Sign-in"], ["api.*", "Requests"]], set("event_type"), filters.event_type).node,
     search("Tool", "Exact tool ID", set("tool_id"), filters.tool_id).node, search("Assessment", "Exact assessment ID", set("assessment_id"), filters.assessment_id).node),
   filters.correlation_id && h("p", {}, "Showing related events only. ", h("a", { href: "#/events" }, "Show all events")), notice, results);
   // New events never move the list while it is being read; a button brings them in.

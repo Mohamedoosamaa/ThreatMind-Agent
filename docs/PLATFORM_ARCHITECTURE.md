@@ -50,6 +50,23 @@ before it is stored as evidence. Planner events record the decision and a reason
 **Declined is not failed.** When a tool finds that a file is not its type, such as a PE parser given an ELF file, the step is
 `tool.skipped` and the assessment continues. If every tool declines, the assessment fails.
 
+## System health
+
+Each part of the platform is checked every 15 seconds and is either required or optional.
+
+| Overall status | Meaning |
+|---|---|
+| Healthy | Every required part works |
+| Degraded | A required part is impaired, or an optional part that was set up does not work |
+| Failed | A required part does not work |
+
+- **An AI provider is optional.** Without one, the agent plans with its built-in rules and the platform is fully usable. The overall
+  status therefore stays healthy, and the summary says "Optional: AI provider not configured".
+- A configured AI provider is "Not verified" until it has made a plan since the last start. If it failed for the most recent plan, or
+  its settings are wrong, the overall status is degraded.
+- A tool that is ready but failed its last controlled test makes the status degraded. If no tool is ready, the status is failed.
+- A read-only dashboard does not check the parts that only assessments need, and says that assessments are not configured.
+
 ## Event stream
 
 `GET /api/v1/events/stream` needs the same authentication as every other request.

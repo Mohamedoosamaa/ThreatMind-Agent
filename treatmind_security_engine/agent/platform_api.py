@@ -178,19 +178,24 @@ class PlatformAPI:
             members = [item for item in tools if item["team"] == team]
             teams[team] = {"tools": len(members), "ready": sum(item["readiness_status"] == "READY" for item in members),
                            "operational": sum(item["operational_status"] == "OPERATIONAL" for item in members),
+                           "requires_configuration": sum(item["readiness_status"] == "REQUIRES_CONFIGURATION" for item in members),
+                           "test_failed": sum(item["operational_status"] == "FAILED" for item in members),
                            "runs": sum(item["run_counts"]["started"] for item in members),
                            "findings": sum(by_tool.get(item["tool_id"], 0) for item in members)}
         return {"generated_at": datetime.now(timezone.utc).isoformat(), "tools": self.catalog.summary(tools), "teams": teams,
                 "assessments": {"total": sum(states.values()), "states": states,
                                 "active": sum(states.get(item, 0) for item in ("CREATED", "VALIDATING", "PLANNING", "READY", "RUNNING", "CANCELLING"))},
                 "recent_assessments": self.store.assessments(limit=6)["items"],
-                "findings": {"by_severity": self.store.severity_counts()}, "risk": self.store.risk_by_assessment(),
+                "findings": {"by_severity": self.store.severity_counts(), "recent": self.store.findings(limit=6, recent=True)["items"],
+                             "critical": self.store.findings(limit=6, severity="CRITICAL")["items"]},
+                "risk": self.store.risk_by_assessment(), "risk_distribution": self.store.risk_distribution(),
+                "recent_events": self.events.query(limit=8), "environment": self.platform.environment(),
                 "health": self.platform.health(), "events": self.events.position(),
                 "verifying": self.platform.verifying(), "read_only": self.platform.controller is None}
 
     def _get_health(self, rest, values):
         _end(rest), Query(values, ())
-        return self.platform.health()
+        return {**self.platform.health(), "environment": self.platform.environment()}
 
     # ---- tools
     def _get_tools(self, rest, values):

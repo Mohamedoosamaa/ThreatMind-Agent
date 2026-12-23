@@ -266,7 +266,8 @@ class PlatformStore:
         return {name: counts.get(name, 0) for name in SEVERITIES}
 
     def findings(self, *, limit: int = 50, offset: int = 0, severity: str | None = None, tool_id: str | None = None,
-                 tool_ids: Iterable[str] | None = None, assessment_id: str | None = None, search: str | None = None) -> dict[str, Any]:
+                 tool_ids: Iterable[str] | None = None, assessment_id: str | None = None, search: str | None = None, recent: bool = False) -> dict[str, Any]:
+        """Stored findings: the most severe first, or the newest first with ``recent``."""
         clauses, values = [], []
         for column, value in (("f.severity", severity), ("f.tool_id", tool_id), ("f.assessment_id", assessment_id)):
             if value:
@@ -282,7 +283,7 @@ class PlatformStore:
         where = " WHERE " + " AND ".join(clauses) if clauses else ""
         total = self._rows("SELECT COUNT(*) FROM findings f" + where, values)[0][0]
         rows = self._rows("SELECT f.*,t.target_label FROM findings f LEFT JOIN assessment_targets t ON t.assessment_id=f.assessment_id"
-                          + where + f" ORDER BY {_RANK},f.created_at DESC,f.finding_id LIMIT ? OFFSET ?", (*values, limit, offset))
+                          + where + f" ORDER BY {'' if recent else _RANK + ','}f.created_at DESC,f.finding_id LIMIT ? OFFSET ?", (*values, limit, offset))
         return {"items": [self._finding(row) for row in rows], "total": total, "limit": limit, "offset": offset}
 
     @staticmethod
@@ -308,6 +309,16 @@ class PlatformStore:
             "a.created_at FROM events e JOIN assessments a ON a.assessment_id=e.assessment_id "
             "LEFT JOIN assessment_targets t ON t.assessment_id=e.assessment_id WHERE e.event_type='risk.updated' "
             "GROUP BY e.assessment_id ORDER BY a.created_at DESC LIMIT ?", (limit,))]
+
+    def risk_distribution(self) -> dict[str, int]:
+        """Assessments by the level of their highest risk score. UNKNOWN means that nothing was found to score."""
+        levels = {name: 0 for name in (*SEVERITIES, "UNKNOWN")}
+        for _, level in self._rows(
+                # SQLite takes the bare risk_level column from the row that holds the maximum.
+                "SELECT MAX(json_extract(event_json,'$.payload.risk_score')),json_extract(event_json,'$.payload.risk_level') FROM events "
+                "WHERE event_type='risk.updated' GROUP BY assessment_id"):
+            levels[level if level in levels else "UNKNOWN"] += 1
+        return levels
 
     def findings_by_tool(self) -> dict[str, int]:
         return {row[0]: row[1] for row in self._rows(

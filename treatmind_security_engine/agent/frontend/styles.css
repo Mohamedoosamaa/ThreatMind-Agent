@@ -133,6 +133,7 @@ th, td { padding: .55rem var(--space-4); text-align: left; vertical-align: top; 
 th { color: var(--muted); font-size: .8rem; font-weight: 600; white-space: nowrap; }
 tbody tr:last-child > * { border-bottom: 0; }
 tbody tr:hover { background: #0f2136; }
+@media (min-width: 561px) { table.cards td:first-child { min-width: 13rem; } }
 td.number, th.number { text-align: right; }
 td.nowrap { white-space: nowrap; }
 td .sub { display: block; color: var(--muted); font-size: .8rem; }
@@ -162,6 +163,8 @@ textarea { min-height: 5rem; resize: vertical; }
 .list > li { padding: var(--space-3) 0; border-top: 1px solid var(--line); }
 .list > li:first-child { border-top: 0; padding-top: 0; }
 .list > li:last-child { padding-bottom: 0; }
+.list.compact > li { padding: .45rem 0; }
+.segments + .legend + .table-view + .list, .panel > div + .list { margin-top: var(--space-3); }
 .spread { display: flex; flex-wrap: wrap; justify-content: space-between; gap: var(--space-1) var(--space-3); }
 pre { margin: 0; padding: var(--space-3); max-height: 26rem; overflow: auto; background: #06101c; border: 1px solid var(--line); border-radius: .45rem; font: .8rem/1.55 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; }
 progress { appearance: none; display: block; width: 100%; height: .4rem; border: 0; border-radius: 99px; overflow: hidden; background: #14314f; }
@@ -174,6 +177,8 @@ progress::-moz-progress-bar { background: var(--series-1); }
 .feed button { display: grid; grid-template-columns: 6.2rem 5.4rem minmax(0, 1fr); gap: var(--space-1) var(--space-3); align-items: baseline; width: 100%; padding: .5rem var(--space-4); background: none; border: 0; border-top: 1px solid var(--line); text-align: left; cursor: pointer; }
 .feed li:first-child button { border-top: 0; }
 .feed button:hover { background: #0f2136; }
+.feed li.new button { animation: arrive 1.6s ease-out; }
+@keyframes arrive { from { background: var(--accent-soft); } }
 .feed time { color: var(--muted); font-size: .8rem; font-variant-numeric: tabular-nums; }
 .feed .text { overflow-wrap: anywhere; }
 .feed .text .sub { color: var(--muted); font-size: .8rem; }

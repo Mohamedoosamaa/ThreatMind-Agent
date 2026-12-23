@@ -9,7 +9,7 @@ from contextlib import contextmanager
 from http.client import HTTPConnection
 from importlib.util import find_spec
 from pathlib import Path
-from threading import Thread
+from threading import Event, Thread
 from time import monotonic, sleep
 from types import SimpleNamespace
 from urllib.parse import urlencode
@@ -389,13 +389,151 @@ def test_shutdown_tells_streams_and_does_not_wait_for_them(tmp_path):
 
 
 # ---------------------------------------------------------------- service behavior
-def test_health_reports_real_problems(tmp_path):
+def _check(name, status, required=True):
+    return {"name": name, "status": status, "required": required}
+
+
+@pytest.mark.parametrize("checks,status,said,unsaid", [
+    ([_check("Database", "HEALTHY")], "HEALTHY", "All 1 required parts work.", "Optional"),
+    # Not setting up an optional part is a choice, not a fault. It is still named.
+    ([_check("Database", "HEALTHY"), _check("AI provider", "NOT_CONFIGURED", False)], "HEALTHY", "Optional: AI provider not configured.", "attention"),
+    # A key alone proves nothing.
+    ([_check("Database", "HEALTHY"), _check("AI provider", "NOT_VERIFIED", False)], "HEALTHY", "AI provider not verified", "attention"),
+    # Something that was set up and does not work needs attention, but cannot make the platform "failed".
+    ([_check("Database", "HEALTHY"), _check("AI provider", "DEGRADED", False)], "DEGRADED", "Needs attention: AI provider.", "Not working"),
+    ([_check("Database", "HEALTHY"), _check("AI provider", "FAILED", False)], "DEGRADED", "Needs attention: AI provider.", "Not working"),
+    ([_check("Database", "HEALTHY"), _check("Tools", "DEGRADED")], "DEGRADED", "Needs attention: Tools.", "All"),
+    ([_check("Database", "FAILED"), _check("Tools", "DEGRADED")], "FAILED", "Not working: Database. Impaired: Tools.", "All")])
+def test_overall_health_follows_the_required_parts(checks, status, said, unsaid):
+    result, summary = PlatformService.overall_health(checks)
+    assert result == status and said in summary and unsaid not in summary
+
+
+def _parts(board):
+    health = call(board, "/api/v1/health")[1]
+    return health, {item["component"]: item for item in health["components"]}
+
+
+def test_health_covers_every_part_and_reports_real_problems(tmp_path):
     with dashboard(tmp_path) as board:
-        health = board.platform.health(refresh=True)
-        states = {item["check"] if "check" in item else item["name"]: item["status"] for item in health["components"]}
-        assert health["status"] in ("HEALTHY", "DEGRADED") and "FAILED" not in states.values()
+        board.platform.health(refresh=True)
+        health, parts = _parts(board)
+        assert set(parts) == {"api", "database", "event_log", "stream", "engine", "agent", "runtime", "isolation", "tools", "storage", "ai_provider"}
+        assert parts["ai_provider"]["status"] == "NOT_CONFIGURED" and parts["ai_provider"]["required"] is False
+        assert parts["agent"]["status"] == "HEALTHY"  # the built-in rules plan without an AI provider
+        assert "AI provider not configured" in health["summary"]
+        board.platform.request_failures.append(monotonic())
+        board.platform.health(refresh=True)
+        assert _parts(board)[1]["api"]["status"] == "DEGRADED"
         board.platform.store.close()
         assert board.platform.health(refresh=True)["status"] == "FAILED"
+
+
+def test_a_slow_older_check_cannot_replace_a_newer_result(board, monkeypatch):
+    started, release, original = Event(), Event(), board.platform._checks
+
+    def slow():
+        value = original()
+        started.set()
+        release.wait(10)
+        return value
+    monkeypatch.setattr(board.platform, "_checks", slow)
+    older = Thread(target=lambda: board.platform.health(refresh=True))
+    older.start()
+    assert started.wait(20)
+    monkeypatch.setattr(board.platform, "_checks", original)
+    newer = Thread(target=lambda: board.platform.health(refresh=True))
+    newer.start()
+    newer.join(0.3)
+    assert newer.is_alive()  # it waits for its turn
+    release.set()
+    older.join(20)
+    newer.join(20)
+    assert not older.is_alive() and not newer.is_alive()
+
+
+def test_a_ready_tool_that_failed_its_test_lowers_the_health(tmp_path):
+    from treatmind_security_engine.verification import environment_fingerprint
+    from treatmind_security_engine.verification.runner import VerificationResult
+    with dashboard(tmp_path) as board:
+        assert board.platform.health(refresh=True)["status"] in ("HEALTHY", "DEGRADED")
+        before = _parts(board)[1]["tools"]
+        assert before["status"] == "HEALTHY"
+        board.platform.store.record_verification(VerificationResult(
+            "log-analysis", "analyze_log", "FAILED", "Wrong output.", environment=environment_fingerprint("log-analysis"), finished_at="2026-01-01T00:00:00+00:00"))
+        board.platform.catalog.invalidate()
+        board.platform.health(refresh=True)
+        health, parts = _parts(board)
+        assert health["status"] == "DEGRADED" and parts["tools"]["status"] == "DEGRADED" and "log" in parts["tools"]["message"].lower()
+
+
+def test_health_says_when_no_tool_can_run(tmp_path):
+    with dashboard(tmp_path, operations=()) as board:
+        board.platform.health(refresh=True)
+        health, parts = _parts(board)
+        assert parts["tools"]["status"] == "FAILED" and health["status"] == "FAILED"
+
+
+def test_a_read_only_dashboard_is_healthy_and_says_what_is_off(tmp_path):
+    with dashboard(tmp_path, read_only=True) as board:
+        board.platform.health(refresh=True)
+        health, parts = _parts(board)
+        assert health["status"] == "HEALTHY" and "Assessments not configured" in health["summary"]
+        assert parts["runtime"]["required"] is False and "engine" not in parts
+
+
+@pytest.mark.parametrize("plan,error,expected", [
+    (None, None, "NOT_VERIFIED"), ({"provider_assisted": True, "fallback_reason_code": None}, None, "HEALTHY"),
+    ({"provider_assisted": False, "fallback_reason_code": "provider_timeout"}, None, "DEGRADED"), (None, "missing API key", "DEGRADED")])
+def test_an_ai_provider_is_healthy_only_after_it_made_a_plan(board, monkeypatch, plan, error, expected):
+    monkeypatch.setattr(board.platform, "planner_status", lambda: {
+        "available": True, "provider": "claude", "model": "m", "error": error, "provider_fallback": True, "tool_fallback": True, "maximum_steps": 5})
+    plans = [] if plan is None else [{**plan, "provider_configured": True, "timestamp": "9999-01-01T00:00:00+00:00"}]
+    monkeypatch.setattr(board.platform.store, "planning_activity", lambda limit: plans)
+    provider = next(item for item in board.platform._checks() if item["component"] == "ai_provider")
+    assert provider["status"] == expected and provider["required"] is False
+
+
+def test_a_result_from_another_environment_does_not_count_as_operational(tmp_path):
+    from treatmind_security_engine.verification.runner import VerificationResult
+    with dashboard(tmp_path) as board:
+        board.platform.store.record_verification(VerificationResult(
+            "log-analysis", "analyze_log", "VERIFIED", "ok", environment="sha256:" + "0" * 64, finished_at="2026-01-01T00:00:00+00:00"))
+        board.platform.catalog.invalidate()
+        assert call(board, "/api/v1/tools/log-analysis")[1]["operational_status"] == "NOT_VERIFIED"
+        assert call(board, "/api/v1/overview")[1]["tools"]["operational"] == 0
+
+
+def test_lifecycle_and_accepted_requests_are_events(tmp_path):
+    with dashboard(tmp_path) as board:
+        call(board, "/api/v1/tools/refresh", {})
+        deadline = monotonic() + 20
+        while not (found := board.platform.events.query(event_type="tool.discovery_finished")) and monotonic() < deadline:
+            sleep(0.1)
+        assert found and len(found[0]["payload"]["readiness"]) == 62
+        names = {item["event_type"] for item in board.platform.events.query(limit=100)}
+        assert {"system.started", "database.opened", "engine.started", "agent.started", "api.action_accepted"} <= names
+        assert board.platform.events.query(event_type="api.action_accepted")[0]["payload"]["action"] == "tools.refresh"
+        assert board.platform.publish_errors == 0
+
+
+def test_a_readiness_change_between_two_runs_is_reported(tmp_path):
+    with dashboard(tmp_path) as board:
+        while not board.platform.events.query(event_type="tool.discovery_finished"):
+            sleep(0.1)
+    with dashboard(tmp_path, operations=()) as board:
+        while not board.platform.events.query(event_type="tool.readiness_changed", tool_id="log-analysis"):
+            sleep(0.1)
+        change = board.platform.events.query(event_type="tool.readiness_changed", tool_id="log-analysis")[0]
+        assert change["payload"] == {"previous": "READY", "current": "DISABLED"}
+
+
+def test_overview_has_every_main_dashboard_item(board, assessment):
+    value = call(board, "/api/v1/overview")[1]
+    assert sum(value["risk_distribution"].values()) >= 1 and value["recent_events"] and value["findings"]["recent"]
+    assert all(item["severity"] == "CRITICAL" for item in value["findings"]["critical"])
+    assert set(value["teams"]["red"]) >= {"tools", "ready", "operational", "requires_configuration", "test_failed", "runs"}
+    assert value["environment"]["python"] == ".".join(map(str, sys.version_info[:3]))
 
 
 def test_repeated_rejections_do_not_flood_the_log(board):

@@ -1,7 +1,7 @@
 // Entry point: navigation, page lifecycle, the live connection, and the basic view for
 // dashboards that run without the platform service.
 import { append, badge, closeDrawer, empty, fill, get, h, icon, loading, panel, problem, sentence, setCsrfToken, table, targetType, tile, time } from "./core.js";
-import { connect, onConnection, onEvent } from "./live.js";
+import { connect, connection, onConnection, onEvent } from "./live.js";
 import { agentPage, healthPage, overview, teamPage } from "./pages-overview.js";
 import { settingsPage, toolPage, toolsPage } from "./pages-tools.js";
 import { assessmentPage, assessmentsPage, newAssessmentPage } from "./pages-assessments.js";
@@ -113,15 +113,24 @@ async function basicView() {
     page.items.length ? table([{ label: "Assessment", value: (item) => h("a", { href: "/assessment/" + encodeURIComponent(item.assessment_id) }, item.assessment_id) }, { label: "State", value: (item) => badge(item.state) }, { label: "Target type", value: (item) => targetType(item.target_type) }, { label: "Updated", value: (item) => time(item.updated_at) }], page.items, "Assessments") : empty("No assessments yet", ""));
 }
 
+/** Every indicator of the live connection: the one in the header and any that a page contains. */
+function showConnection() {
+  document.querySelectorAll("#live-status, [data-live]").forEach((indicator) => {
+    if (indicator.dataset.state === connection.state) return;
+    indicator.dataset.state = connection.state;
+    indicator.textContent = { live: "Live", connecting: "Connecting", reconnecting: "Reconnecting", offline: "Offline" }[connection.state];
+  });
+}
+new MutationObserver(showConnection).observe(content, { childList: true, subtree: true });
+
 async function start() {
   try { session = await get("/api/v1/session"); } catch (error) { fill(content, problem(error, start)); return; }
   setCsrfToken(session.csrf_token);
   if (!session.platform) { await basicView().catch((error) => fill(content, problem(error, start))); return; }
   append(document.querySelector("#navigation"), NAVIGATION.map(([title, links]) => [h("h2", {}, title), links.map(([name, label, glyph]) => h("a", { href: "#/" + name, "data-page": name }, icon(glyph), label))]));
   onConnection((state) => {
-    const indicator = document.querySelector("#live-status"), stale = document.querySelector("#stale");
-    indicator.dataset.state = state.state;
-    indicator.textContent = { live: "Live", connecting: "Connecting", reconnecting: "Reconnecting", offline: "Offline" }[state.state];
+    showConnection();
+    const stale = document.querySelector("#stale");
     stale.hidden = !["reconnecting", "offline"].includes(state.state);
     stale.textContent = "Live updates are interrupted. " + (state.lastMessage ? `The page may be out of date since ${state.lastMessage.toLocaleTimeString()}. ` : "") + "Reconnecting automatically.";
   });

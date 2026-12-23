@@ -38,6 +38,7 @@ jobs:
       # Tests that need one of these programs are skipped when it is missing.
       - run: sudo apt-get update && sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends nmap tshark suricata lynis
       - run: python -m pip install ".[all,dev]"
+      - run: python -m playwright install chromium
       - run: python -m pytest -p no:cacheprovider -q
 
   package:

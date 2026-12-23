@@ -97,7 +97,7 @@ const STATUS = {
   OPERATIONAL: ["Operational", "good"], READY: ["Ready", "info"], RUNNING: ["Running", "info"], COMPLETED: ["Completed", "good"],
   FAILED: ["Failed", "bad"], DISABLED: ["Off by policy", ""], NOT_INSTALLED: ["Not installed", ""], NOT_SUPPORTED: ["Not supported", ""],
   NOT_RUN: ["Not run", ""],
-  REQUIRES_CONFIGURATION: ["Needs configuration", ""], UNAVAILABLE: ["Unavailable", "warn"], NOT_VERIFIED: ["Test outdated", "warn"],
+  REQUIRES_CONFIGURATION: ["Needs configuration", ""], UNAVAILABLE: ["Unavailable", "warn"], NOT_VERIFIED: ["Not verified", "warn"],
   NEVER_TESTED: ["Never tested", ""], INSTALLED: ["Installed", "good"], REGISTERED: ["Registered", "good"], CONFIGURED: ["Configured", "good"],
   NOT_REQUIRED: ["Not required", ""], ENABLED: ["Allowed", "good"], IDLE: ["Idle", ""], SKIPPED: ["Skipped", "warn"], VERIFIED: ["Passed", "good"],
   CREATED: ["Created", ""], VALIDATING: ["Checking target", "info"], PLANNING: ["Planning", "info"], CANCELLING: ["Cancelling", "warn"],
