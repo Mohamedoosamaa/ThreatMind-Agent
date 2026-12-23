@@ -1,9 +1,11 @@
 # Dependency management: audit and revised plan
 
-Revision 4.1, 23 December 2026. **Status: waiting for approval. Nothing is implemented. No dependency was installed and no system setting was changed.**
+Revision 4.2, 23 December 2026. **Status: waiting for approval. Nothing is implemented. No dependency was installed and no system setting was changed.**
 
 "Measured" means observed in a closed test network. "Trial" means a throwaway script outside the repository that showed whether a control can work. **A trial is not an
 implementation.** Until a control exists in TreatMind and passes its tests on a system, it counts as not verified there.
+
+**Revision 4.2** reconciles the figures for controlled runs and measurements (sections 2 and 13) and changes nothing else.
 
 **Revision 4.1** adds two clarifications to revision 4 and changes nothing else: which credential may go where, with Shodan's key in the address (section 9), and what the audit chain can and cannot show, with an optional
 checkpoint outside the database (section 12).
@@ -17,7 +19,7 @@ checkpoint outside the database (section 12).
 | AI provider | Requests were captured. Keys travel only in the authentication header. Appendix A was wrong and is corrected. Three weaknesses found |
 | Audit | Today, a tool runs even if the audit write fails. That becomes impossible for everything that needs approval or consent |
 | Library | A list of supported entry points, one policy for all. The strict default can no longer act silently |
-| Numbers | 52 proven = 51 on Python 3.13 + 1 on Python 3.12. The same in `TOOL_STATUS_REPORT.md` |
+| Numbers | 52 operationally verified = 51 on Python 3.13 + 1 on Python 3.12. The same in `TOOL_STATUS_REPORT.md` |
 
 Contents: 1 Audit · 2 Measurements · 3 Entry points · 4 Decision rules · 5 One document · 6 Other web requests · 7 What really limits each tool · 8 DNS ·
 9 Outside services, AI provider, credentials · 10 Local tools · 11 Approval · 12 Mandatory audit · 13 Compatibility and proof · 14 Design · 15 Files · 16 Installer and status ·
@@ -46,8 +48,8 @@ lists must not change.
 
 # 2 Measurements
 
-61 of 62 tools ran in a private network that had only the machine itself. A stand-in DNS server wrote down every name; system calls were recorded. A second test pointed the web
-tools at a hostile page. Docker could not be measured this way.
+The **behavior** of 61 of the 62 tools was measured: 50 completely and 11 in part. This is not the number of working tools; section 13 explains both. The tools ran in a private network that had only the machine itself. A stand-in DNS server wrote down every name; system calls were recorded. A second test pointed the web
+tools at a hostile page. Docker is the one tool without a measurement.
 
 | Tool | Redirect to `/logout` | Redirect to another port | Requests by page code | Host outside the scope |
 |---|---|---|---|---|
@@ -418,21 +420,54 @@ Audit records contain no credentials and no file contents. The filter of section
 
 # 13 Compatibility and proof
 
-**Five levels, never mixed:** R resolution · B source build · I installation · V controlled run passed · M behavior measured.
+**Five levels, never mixed:** R resolution · B source build · I installation · V controlled run passed · M behavior measured, completely or in part, whether the tool succeeded or not.
 
 | System | R | B | I | V | M |
 |---|---|---|---|---|---|
-| Ubuntu 24.04, kernel 6.18.44 build 5705, Python 3.13.18 | Yes | The five packages that need it | Yes | **51 tools** | 60 tools |
-| The same, Python 3.12.3, Checkov only | Yes | Not needed | Yes | **1 tool** | 1 tool |
+| Ubuntu 24.04, kernel 6.18.44 build 5705, Python 3.13.18 | Yes | The five packages that need it | Yes | **51 tools** | 60 tools: 49 completely, 11 in part |
+| The same, Python 3.12.3, Checkov only | Yes | Not needed | Yes | **1 tool** | 1 tool, completely |
 | Ubuntu on GitHub, 3.13 | Yes | Yes | Yes | Test suite only | No |
 | Ubuntu, 3.10 to 3.12, full set | 3.12 yes; 3.10 and 3.11 not together | No | No | `NOT_VERIFIED` | No |
 | **Windows 11** | Index only | No | No | **`NOT_VERIFIED`, every tool** | No |
 | **Kali Linux** | Index only, general Linux | No | No | **`NOT_VERIFIED`, every tool** | No |
 
-**The 62 tools on the first system, each in one group:** 52 operationally verified (51 on Python 3.13, Checkov on 3.12) · 3 failed (`dns`, `whois`, `ipwhois`) · 7 never tested (Shodan, Censys, VirusTotal, AbuseIPDB, MISP, Elasticsearch, Splunk). The last two groups are the 10 incomplete outside
-integrations. `TOOL_STATUS_REPORT.md` has the same numbers and the history of 51 and 52.
+## Figures and definitions
 
-**A proof ends when the system changes.** The kernel of the test machine was updated during this work, and all 62 records became outdated at once. The runs were repeated with the same result. See decision 7.
+The same text is in `TOOL_STATUS_REPORT.md`. All figures are for the first two rows above.
+
+**Two different activities**
+
+| Activity | Question | Where | What counts |
+|---|---|---|---|
+| **Controlled run** (`treatmind-verify`) | Does the tool work? | Normal network of the test machine | The expected result came back |
+| **Behavior measurement** | What does the tool do on the machine and in the network? | Closed network without a way out, with system calls recorded | The tool was started and its actions were recorded, whether it succeeded or not |
+
+A measurement is **never** proof that a tool works, and a controlled run is never proof that a tool is harmless.
+
+**Every tool in exactly one row**
+
+| Group | Tools | Number | Measured completely | Measured in part | Not measured |
+|---|---|---|---|---|---|
+| **A. Operationally verified** | 51 on Python 3.13, and Checkov on Python 3.12 | **52** | 49 | 2: Lynis, `pip-audit` | 1: Docker |
+| **B. Controlled run failed** | `dns`, `whois`, `ipwhois` | **3** | 1: `dns`, with a stand-in server | 2: `whois`, `ipwhois` | 0 |
+| **C. Untested: no controlled run** | Shodan, Censys, VirusTotal, AbuseIPDB, MISP, Elasticsearch, Splunk | **7** | 0 | 7 | 0 |
+| **Total** | | **62** | **50** | **11** | **1** |
+
+- **61 measured** = 50 completely + 11 in part. All 62 tools except Docker, for which the closed network had no service.
+- **60 measured on Python 3.13** = 61 without Checkov, which runs on Python 3.12.
+- **"In part"** means: Lynis was stopped after 170 seconds. The other ten could not reach their service, so only their first contacts are known.
+- **Group C** was started in the measurement with placeholder keys. This showed whom the tools contact, not whether they work. Their controlled run was skipped, because no account or server was available.
+
+**External integrations, a separate count:** 11 of the 62 tools need an outside service.
+
+| | Tools | Number |
+|---|---|---|
+| Tested against the real service | `pip-audit`, with `pypi.org` (part of group A) | 1 |
+| **Not successfully tested against the real service** | Groups B and C | **10** |
+
+The two AI providers, Anthropic and SovereignEG, are not tools and are not in these numbers. They were not tested against the real service either.
+
+**A proof ends when the system changes.** The kernel of the test machine was updated during this work, and all 55 stored results (52 passed, 3 failed) became outdated at once. The runs were repeated with the same result. See decision 7.
 
 A controlled run proves that a tool works. It does not prove that it is harmless or stays within limits.
 
@@ -651,7 +686,7 @@ No firewall, network, DNS or service setting is changed. No script is downloaded
 | 3 | The browser gate inside the real Playwright tool, and the browsers' own background traffic and encrypted DNS |
 | 4 | WAFW00F and Schemathesis with redirects; `mitmproxy` on the hostile page |
 | 5 | Docker's behavior; live capture with Scapy; the full length of Lynis, also with its package test off |
-| 6 | Shodan, Censys, VirusTotal, AbuseIPDB, MISP, Elasticsearch, Splunk, WHOIS, RDAP and DNS against the real services, including further servers that they contact after a success |
+| 6 | The 10 tools of groups B and C against the real services: Shodan, Censys, VirusTotal, AbuseIPDB, MISP, Elasticsearch, Splunk, WHOIS, RDAP and DNS, including further servers that they contact after a success |
 | 7 | Both AI providers with a real account; Anthropic's sign-in methods other than `ANTHROPIC_API_KEY`; keys in PDF reports |
 | 8 | Behavior of all tools without administrator rights |
 | 9 | Everything on Windows 11 and Kali; ARM processors |

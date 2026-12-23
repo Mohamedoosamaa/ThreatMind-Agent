@@ -7,30 +7,45 @@ only documents. Mocked unit tests do not count as proof here.
 administrator. 61 tools use Python 3.13.18. Checkov uses its own environment with Python 3.12.3. **Windows 11 and Kali Linux: every tool is
 `NOT_VERIFIED`.**
 
-## Result
+## Figures and definitions
 
-Each of the 62 tools is in exactly one group:
+The same text is in `DEPENDENCY_MANAGEMENT_PLAN.md`, section 13.
 
-| Group | Tools | Number |
+**Two different activities**
+
+| Activity | Question | Where | What counts |
+|---|---|---|---|
+| **Controlled run** (`treatmind-verify`) | Does the tool work? | Normal network of the test machine | The expected result came back |
+| **Behavior measurement** | What does the tool do on the machine and in the network? | Closed network without a way out, with system calls recorded | The tool was started and its actions were recorded, whether it succeeded or not |
+
+A measurement is **never** proof that a tool works, and a controlled run is never proof that a tool is harmless.
+
+**Every tool in exactly one row**
+
+| Group | Tools | Number | Measured completely | Measured in part | Not measured |
+|---|---|---|---|---|---|
+| **A. Operationally verified** | 51 on Python 3.13, and Checkov on Python 3.12 | **52** | 49 | 2: Lynis, `pip-audit` | 1: Docker |
+| **B. Controlled run failed** | `dns`, `whois`, `ipwhois` | **3** | 1: `dns`, with a stand-in server | 2: `whois`, `ipwhois` | 0 |
+| **C. Untested: no controlled run** | Shodan, Censys, VirusTotal, AbuseIPDB, MISP, Elasticsearch, Splunk | **7** | 0 | 7 | 0 |
+| **Total** | | **62** | **50** | **11** | **1** |
+
+- **61 measured** = 50 completely + 11 in part. All 62 tools except Docker, for which the closed network had no service.
+- **60 measured on Python 3.13** = 61 without Checkov, which runs on Python 3.12.
+- **"In part"** means: Lynis was stopped after 170 seconds. The other ten could not reach their service, so only their first contacts are known.
+- **Group C** was started in the measurement with placeholder keys. This showed whom the tools contact, not whether they work. Their controlled run was skipped, because no account or server was available.
+
+**External integrations, a separate count:** 11 of the 62 tools need an outside service.
+
+| | Tools | Number |
 |---|---|---|
-| **Operationally verified** | On Python 3.13 | 51 |
-| | On Python 3.12: Checkov | 1 |
-| | **Together** | **52** |
-| **Failed** the controlled run | `dns`, `whois`, `ipwhois` | **3** |
-| **Never tested** | `shodan`, `censys`, `virustotal`, `abuseipdb`, `misp`, `elasticsearch`, `splunk` | **7** |
-| **Total** | | **62** |
+| Tested against the real service | `pip-audit`, with `pypi.org` (part of group A) | 1 |
+| **Not successfully tested against the real service** | Groups B and C | **10** |
+
+The two AI providers, Anthropic and SovereignEG, are not tools and are not in these numbers. They were not tested against the real service either.
 
 Use **52 of 62** for this system, and **51** when the question is about Python 3.13.
 
-**Incomplete external integrations: 10.** These are the 3 failed and the 7 untested tools. All of them need an outside service, and none was
-confirmed against the real one:
-
-| Tools | Why incomplete | Label |
-|---|---|---|
-| `dns`, `whois`, `ipwhois` | The test network blocks these protocols or hosts. `dns` works against a stand-in server on the same machine, which does not count as proof | `NOT_VERIFIED` |
-| The other seven | They need an account or a server. Tested only against simulated answers | `REQUIRES_CREDENTIALS`, `REQUIRES_EXTERNAL_SERVICE` |
-
-## The numbers 51 and 52
+## History of the numbers
 
 | Number | Where it appeared | Status |
 |---|---|---|
@@ -38,12 +53,13 @@ confirmed against the real one:
 | 52 | First final report. It added `netifaces` from a separate Python 3.10 environment | Was wrong: another environment does not count |
 | 52 | After `netifaces` was installed in the main environment | Right as a total, but wrongly described as "all on Python 3.13" |
 | 51 | Revision 3 of the dependency plan: the part on Python 3.13 | Right, but unclear next to the total |
-| **52 = 51 + 1** | This report and revision 4 of the plan | **Current** |
+| **52 = 51 + 1** | This report and the plan since revision 4 | **Current** |
+| 60 and 61 | Plan, sections 13 and 2 | Right, but about measured behavior, not about working tools |
 
 ## Proofs and system updates
 
 A proof belongs to the exact system it was made on, including the kernel build. During this work the kernel of the test machine was updated, and
-**all 62 stored records became outdated at once**: TreatMind showed 0 verified tools until the runs were repeated. The result after the repetition was the same.
+**all 55 stored results (52 passed, 3 failed) became outdated at once**: TreatMind showed 0 verified tools until the runs were repeated. The result after the repetition was the same.
 On your machine, repeat the controlled runs after system updates. Whether a small kernel update should have this effect is decision 7 in the plan.
 
 ## Other counts
