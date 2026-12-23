@@ -25,6 +25,7 @@ from treatmind_security_engine.agent.platform_service import PlatformService
 from treatmind_security_engine.agent.runtime import AgentRuntime, AssessmentLifecycleManager, EventBus, SQLiteAssessmentRepository
 from treatmind_security_engine.agent.web_dashboard import create_dashboard_server
 from treatmind_security_engine.engine import SecurityEngine
+from treatmind_security_engine.events.service import EventService
 from treatmind_security_engine.policy.engine import ExecutionPolicyConfig
 from treatmind_security_engine.registry.availability import ToolAvailabilityInspector
 from treatmind_security_engine.registry.defaults import platform_safe_execution_operations
@@ -341,7 +342,17 @@ def test_stream_without_a_position_starts_now_and_filters(board):
 
 def test_stream_heartbeats_and_reports_a_gap(tmp_path, monkeypatch):
     monkeypatch.setattr(platform_api, "HEARTBEAT_SECONDS", 0.3)
+    started, prune = Event(), EventService.prune
+
+    def observed_prune(service, *args, **options):
+        try:
+            return prune(service, *args, **options)
+        finally:
+            started.set()
+    monkeypatch.setattr(EventService, "prune", observed_prune)
     with dashboard(tmp_path, maximum_events=100) as board:
+        # At its start the platform records events and prunes once in the background. A late one would move the limit below.
+        assert started.wait(30)
         for _ in range(130):
             board.platform.publish("test.event", "test.component")
         board.platform.events.prune()
