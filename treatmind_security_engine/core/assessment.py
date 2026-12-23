@@ -391,6 +391,17 @@ class FindingCorrelator:
                     values.setdefault(key.casefold(), []).append(value)
         return {key: vals[0] for key, vals in values.items() if all(_json(v) == _json(vals[0]) for v in vals)}
 
+    @staticmethod
+    def _endpoints(finding: ConsolidatedFinding) -> set[tuple[str, int]]:
+        """Host and TCP port pairs in the evidence. Nmap records an address and a list of open ports."""
+        endpoints = set()
+        for source in finding.source_findings:
+            evidence = source.evidence
+            host = evidence.get("host") or evidence.get("address")
+            listed = [item.get("port") for item in evidence.get("ports") or [] if item.get("protocol") == "tcp"]
+            endpoints.update((host, port) for port in (evidence.get("port"), *listed) if host and port)
+        return endpoints
+
     def _relationship(self, left: ConsolidatedFinding, right: ConsolidatedFinding, shared: dict[str, Any]) -> str | None:
         ltools, rtools = set(left.source_scanners), set(right.source_scanners)
         combined = ltools | rtools
@@ -421,7 +432,13 @@ class FindingCorrelator:
                     continue
                 right_values = self._values(right)
                 shared = {key: left_values[key] for key in sorted(set(left_values) & set(right_values)) if _json(left_values[key]) == _json(right_values[key])}
-                relation = self._relationship(left, right, shared)
+                if sorted(left.source_scanners + right.source_scanners) == ["impacket", "nmap"]:
+                    # Both must have seen the same service: one host and one port, not only one of them.
+                    common = sorted(self._endpoints(left) & self._endpoints(right))
+                    shared = dict(zip(("host", "port"), common[0])) if common else {}
+                    relation = "exposed_service_and_infrastructure_configuration" if common else None
+                else:
+                    relation = self._relationship(left, right, shared)
                 if not relation:
                     continue
                 support = [{"field": key, "value": value} for key, value in shared.items()]

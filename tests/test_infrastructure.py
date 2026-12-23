@@ -7,8 +7,11 @@ import types
 import pytest
 
 from _authorization import SharedCalls
-from treatmind_security_engine.core import ExecutionStatus, PluginManager, SecurityOrchestrator
+from treatmind_security_engine.core import (
+    ExecutionStatus, FindingCorrelator, FindingDeduplicator, FindingNormalizer, PluginManager, SecurityOrchestrator,
+)
 from treatmind_security_engine.scanners.infrastructure import DockerScanner, ImpacketScanner, LDAPScanner, register_infrastructure_plugins
+from treatmind_security_engine.scanners.network import NmapScanner
 from treatmind_security_engine.targets import DockerTarget, NetworkTarget, WindowsTarget
 
 
@@ -225,3 +228,78 @@ def test_ldap_reachability_check_works_with_the_real_library(monkeypatch):
     finally:listener.close()
     scanner=LDAPScanner(timeout=1);scanner.initialize(NetworkTarget("127.0.0.1","network",["127.0.0.1"]))
     assert scanner.run_scan().status is ExecutionStatus.FAILED
+
+
+def _run_smb(monkeypatch, host="192.0.2.10", dialect=0x311, signing=False, **options):
+    """Run the real Impacket scanner; only the network connection is replaced. Returns its result and the connection used."""
+    used = {}
+
+    class Connection:
+        def __init__(self, name, address, sess_port, timeout): used.update(host=address, port=sess_port)
+        def getDialect(self): return dialect
+        def isSigningRequired(self): return signing
+        def getServerName(self): return "LAB-SMB"
+        def close(self): pass
+
+    module = types.SimpleNamespace(SMBConnection=Connection, SMB_DIALECT="NT LM 0.12",
+                                   SMB2_DIALECT_002=0x202, SMB2_DIALECT_21=0x210)
+    monkeypatch.setitem(sys.modules, "impacket", types.ModuleType("impacket"))
+    monkeypatch.setitem(sys.modules, "impacket.smbconnection", module)
+    scanner = ImpacketScanner(**options)
+    scanner.initialize(NetworkTarget(host, "network", ["192.0.2.0/24"], target_id="lab"))
+    return scanner.run_scan(), used
+
+
+def _run_nmap(monkeypatch, host="192.0.2.10", ports=None):
+    """Run the real Nmap scanner; only the program is replaced."""
+    answer = {"nmap": {}, "scan": {host: {"status": {"state": "up"}, "tcp": ports or {445: {"state": "open"}}}}}
+    monkeypatch.setitem(sys.modules, "nmap", types.SimpleNamespace(
+        PortScanner=lambda: types.SimpleNamespace(scan=lambda **_: answer)))
+    scanner = NmapScanner()
+    scanner.initialize(NetworkTarget(host, "network", ["192.0.2.0/24"], target_id="lab"))
+    return scanner.run_scan()
+
+
+def _links(*executions):
+    assert all(item.status is ExecutionStatus.COMPLETED and item.findings for item in executions)
+    return FindingCorrelator().correlate(FindingDeduplicator().deduplicate(FindingNormalizer().normalize(list(executions))))
+
+
+def test_smb_findings_record_the_host_and_port_that_were_used(monkeypatch):
+    monkeypatch.delenv("TREATMIND_SMB_PORT", raising=False)
+    for options, port in (({}, 445), ({"port": 1445}, 1445)):
+        result, used = _run_smb(monkeypatch, dialect="NT LM 0.12", **options)
+        assert used == {"host": "192.0.2.10", "port": port}
+        assert [item.evidence for item in result.findings] == [
+            {**used, "dialect": "SMB1"}, {**used, "signing_required": False}]
+
+
+def test_nmap_and_smb_findings_for_the_same_host_and_port_are_linked(monkeypatch):
+    monkeypatch.delenv("TREATMIND_SMB_PORT", raising=False)
+    nmap = _run_nmap(monkeypatch, ports={22: {"state": "open"}, 445: {"state": "open", "name": "microsoft-ds"}})
+    link, = _links(nmap, _run_smb(monkeypatch)[0])
+    assert link.relationship_type == "exposed_service_and_infrastructure_configuration"
+    assert link.scanners_involved == ["impacket", "nmap"]
+    assert link.evidence_support == [{"field": "host", "value": "192.0.2.10"}, {"field": "port", "value": 445}]
+
+
+def test_nmap_and_smb_findings_for_different_hosts_are_not_linked(monkeypatch):
+    # Both targets have the same target ID here, so only the host can tell them apart.
+    assert _links(_run_nmap(monkeypatch, host="192.0.2.11"), _run_smb(monkeypatch, port=445)[0]) == []
+
+
+@pytest.mark.parametrize("ports", [
+    {139: {"state": "open"}},
+    {22: {"state": "open"}, 445: {"state": "closed"}},
+])
+def test_nmap_and_smb_findings_for_different_ports_are_not_linked(monkeypatch, ports):
+    assert _links(_run_nmap(monkeypatch, ports=ports), _run_smb(monkeypatch, port=445)[0]) == []
+
+
+def test_custom_smb_port_is_linked_only_to_the_same_port(monkeypatch):
+    monkeypatch.setenv("TREATMIND_SMB_PORT", "1445")
+    smb, used = _run_smb(monkeypatch)
+    assert used["port"] == 1445
+    link, = _links(_run_nmap(monkeypatch, ports={1445: {"state": "open"}}), smb)
+    assert {"field": "port", "value": 1445} in link.evidence_support
+    assert _links(_run_nmap(monkeypatch, ports={445: {"state": "open"}}), smb) == []
