@@ -13,7 +13,9 @@ import importlib.metadata
 import json
 import os
 import platform
+import re
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -21,6 +23,7 @@ import time
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
+from functools import lru_cache
 from pathlib import Path
 from typing import Any, Callable, Mapping
 from urllib.parse import urlsplit
@@ -381,12 +384,62 @@ def tool_version(tool_id: str) -> str | None:
             return importlib.metadata.version("treatmind-security-engine")
         except importlib.metadata.PackageNotFoundError:
             return None
-    if profile.integration != "executable" and profile.distribution:
+    if profile.integration == "executable":
+        # The program does the work, so its version is the one that matters.
+        return next(iter(program_versions(tool_id).values()), None)
+    if profile.distribution:
         try:
             return importlib.metadata.version(profile.distribution)
         except importlib.metadata.PackageNotFoundError:
             return None
     return None
+
+
+_VERSION_ARGUMENTS = {"nmap": ("--version",), "tshark": ("--version",), "suricata": ("-V",), "lynis": ("show", "version"),
+                      "checkov": ("--version",), "docker": ("--version",), "pip-audit": ("--version",)}
+_VERSION_NUMBER = re.compile(r"\d+(?:\.\d+)+")
+
+
+@lru_cache(maxsize=64)
+def _program_version(path: str, name: str, modified: int) -> str | None:
+    """Ask a reviewed program for its version. Cached until the file changes."""
+    try:
+        completed = subprocess.run([path, *_VERSION_ARGUMENTS[name]], capture_output=True, text=True, timeout=20, stdin=subprocess.DEVNULL)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    found = _VERSION_NUMBER.search(completed.stdout + completed.stderr)
+    return found.group() if found else None
+
+
+def program_versions(tool_id: str) -> dict[str, str]:
+    """Versions of the external programs a tool runs."""
+    from ..scanners.blue_team.base import find_program
+    profile = tool_profile(tool_id)
+    versions = {}
+    for name in (profile.executables if profile else ()):
+        found = find_program(name) if name in _VERSION_ARGUMENTS else None
+        version = _program_version(found, name, os.stat(found).st_mtime_ns) if found else None
+        if version:
+            versions[name] = version
+    return versions
+
+
+def _package_version(profile) -> str | None:
+    try:
+        return importlib.metadata.version(profile.distribution) if profile and profile.distribution else None
+    except importlib.metadata.PackageNotFoundError:
+        return None
+
+
+@lru_cache(maxsize=1)
+def _scanner_digests() -> dict[str, str]:
+    """Digest of each scanner's source file. Loaded code cannot change while this process runs."""
+    from ..engine import build_default_plugin_manager
+    digests = {}
+    for name, scanner in build_default_plugin_manager()._plugins.items():
+        source = getattr(sys.modules.get(scanner.__module__), "__file__", None)
+        digests[name] = hashlib.sha256(Path(source).read_bytes()).hexdigest() if source else ""
+    return digests
 
 
 def environment_fingerprint(tool_id: str) -> str:
@@ -399,14 +452,8 @@ def environment_fingerprint(tool_id: str) -> str:
         if found:
             info = os.stat(found)
             programs[name] = [os.path.realpath(found), info.st_size, info.st_mtime_ns]
-    scanner_code = hashlib.sha256()
-    from ..engine import build_default_plugin_manager
-    scanner = build_default_plugin_manager()._plugins.get(tool_id)
-    module = sys.modules.get(scanner.__module__) if scanner else None
-    if module is not None and getattr(module, "__file__", None):
-        scanner_code.update(Path(module.__file__).read_bytes())
-    identity = {"python": sys.version, "platform": platform.platform(), "executable": sys.prefix, "version": tool_version(tool_id),
-                "programs": programs, "scanner": scanner_code.hexdigest()}
+    identity = {"python": sys.version, "platform": platform.platform(), "executable": sys.prefix, "version": _package_version(profile),
+                "programs": programs, "scanner": _scanner_digests().get(tool_id)}
     return "sha256:" + hashlib.sha256(json.dumps(identity, sort_keys=True).encode("utf-8")).hexdigest()
 
 
@@ -493,7 +540,36 @@ def verify_tool(tool_id: str, *, allow_external: bool = False) -> VerificationRe
     return result(VERIFIED, "The tool ran and returned the expected result.", **values)
 
 
-def verify_in_subprocess(tool_id: str, *, allow_external: bool = False, timeout: float = 400.0) -> VerificationResult:
+class VerificationCancelled(RuntimeError):
+    """The caller stopped before the run finished. There is no result to record."""
+
+
+def _run_child(arguments, environment, timeout: float, cancelled) -> str:
+    """Run the child in its own process group, so that a timeout also ends what the tool started."""
+    group = {"start_new_session": True} if os.name == "posix" else {}
+    process = subprocess.Popen(arguments, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True,
+                               errors="replace", env=environment, **group)
+    deadline = time.monotonic() + timeout
+    try:
+        while True:
+            try:
+                return process.communicate(timeout=0.5)[0]
+            except subprocess.TimeoutExpired:
+                if cancelled is not None and cancelled():
+                    raise VerificationCancelled("verification was cancelled") from None
+                if time.monotonic() >= deadline:
+                    raise
+    finally:
+        if process.poll() is None:
+            if os.name == "posix":
+                os.killpg(process.pid, signal.SIGKILL)
+            else:
+                process.kill()
+            process.communicate()
+
+
+def verify_in_subprocess(tool_id: str, *, allow_external: bool = False, timeout: float = 400.0,
+                         cancelled: Callable[[], bool] | None = None) -> VerificationResult:
     """Run one case in its own interpreter, so a crash or a changed environment cannot affect the caller."""
     arguments = [sys.executable, "-m", "treatmind_security_engine.verification", "--tool", tool_id, "--json", "--in-process"]
     if allow_external:
@@ -503,9 +579,8 @@ def verify_in_subprocess(tool_id: str, *, allow_external: bool = False, timeout:
     environment["PYTHONPATH"] = os.pathsep.join(filter(None, (root, environment.get("PYTHONPATH"))))
     started = _now()
     try:
-        completed = subprocess.run(arguments, capture_output=True, text=True, errors="replace", timeout=timeout,
-                                   stdin=subprocess.DEVNULL, env=environment, check=False)
-        data = json.loads(completed.stdout.strip().splitlines()[-1])["results"][0]
+        output = _run_child(arguments, environment, timeout, cancelled)
+        data = json.loads(output.strip().splitlines()[-1])["results"][0]
         data["finding_titles"] = tuple(data["finding_titles"])
         return VerificationResult(**data)
     except subprocess.TimeoutExpired:

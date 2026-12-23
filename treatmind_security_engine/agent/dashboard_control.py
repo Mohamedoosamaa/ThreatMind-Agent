@@ -10,7 +10,16 @@ from typing import Any, Mapping
 from uuid import uuid4
 
 from .runtime import AgentRuntime, AssessmentState
-from ..targets import DomainTarget, IPAddressTarget, NetworkTarget, WebTarget
+from ..targets import (ArtifactTarget, AuthenticationTarget, BinaryTarget, CaptureTarget, CertificateTarget, ConfigTarget,
+                       DirectoryTarget, DockerTarget, DomainTarget, HostTarget, InterfaceTarget, IPAddressTarget, LogTarget,
+                       ManifestTarget, MemoryTarget, NetworkTarget, WebTarget)
+
+# Targets that name something on this machine, not a file.
+LOCAL_TARGETS = {"host": HostTarget, "docker": DockerTarget, "interface": InterfaceTarget, "auth": AuthenticationTarget}
+# Targets that name a file or directory. They are accepted only below the evidence directory.
+EVIDENCE_TARGETS = {"artifact": ArtifactTarget, "log": LogTarget, "config": ConfigTarget, "manifest": ManifestTarget,
+                    "certificate": CertificateTarget, "memory": MemoryTarget, "directory": DirectoryTarget, "pcap": CaptureTarget,
+                    "binary": BinaryTarget}
 
 
 class RuntimeDashboardController:
@@ -40,6 +49,37 @@ class RuntimeDashboardController:
         self._reports: dict[tuple[str, str], Path] = {}
         self._closed = False
         self._close_complete = Event()
+        self._target_classes = dict(self._TARGETS)
+        self.evidence_root: Path | None = None
+        self.target_recorder = None
+
+    def enable_platform_targets(self, evidence_root: str | Path | None = None) -> None:
+        """Also accept local targets and, when a directory is given, evidence files below it."""
+        self._target_classes.update(LOCAL_TARGETS)
+        if evidence_root is not None:
+            root = Path(evidence_root).expanduser().resolve(strict=True)
+            if not root.is_dir():
+                raise ValueError("evidence directory must be an existing directory")
+            self.evidence_root = root
+            self._target_classes.update(EVIDENCE_TARGETS)
+
+    @property
+    def target_types(self) -> tuple[str, ...]:
+        return tuple(self._target_classes)
+
+    def _evidence_path(self, value: str) -> str:
+        """Resolve a path given relative to the evidence directory. Links that lead outside are refused."""
+        path = (self.evidence_root / value).resolve()
+        if not path.is_relative_to(self.evidence_root):
+            raise ValueError("the path is outside the configured evidence directory")
+        return str(path)
+
+    def can_report(self, assessment_id: str) -> bool:
+        """Whether this process still holds the results a report is built from."""
+        with self._lock:
+            future = self._futures.get(assessment_id)
+        return (self.report_output_dir is not None and future is not None and future.done() and not future.cancelled()
+                and future.exception() is None and future.result().record.state is AssessmentState.COMPLETED)
 
     def start(self, request: Mapping[str, Any]) -> str:
         expected = {"target_type", "identifier", "authorized_scope", "objective"}
@@ -49,7 +89,7 @@ class RuntimeDashboardController:
         identifier = request["identifier"]
         scope = request["authorized_scope"]
         objective = request["objective"]
-        if not isinstance(target_type, str) or target_type not in self._TARGETS:
+        if not isinstance(target_type, str) or target_type not in self._target_classes:
             raise ValueError("target_type is unsupported")
         if not isinstance(identifier, str) or not identifier or len(identifier) > 2048:
             raise ValueError("identifier must be a nonempty bounded string")
@@ -65,7 +105,12 @@ class RuntimeDashboardController:
             raise RuntimeError("dashboard assessment capacity is full")
         assessment_id = "assessment-" + str(uuid4())
         try:
-            target_class = self._TARGETS[target_type]
+            if target_type in EVIDENCE_TARGETS:
+                identifier = self._evidence_path(identifier)
+                scope = [self._evidence_path(item) for item in scope]
+            if self.target_recorder is not None:
+                self.target_recorder(assessment_id, identifier, scope, objective)
+            target_class = self._target_classes[target_type]
             target = target_class(identifier, target_type, list(scope))
             prepared = self.runtime.prepare(target, objective, assessment_id)
             with self._lock:

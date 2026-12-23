@@ -209,3 +209,18 @@ def test_infrastructure_scope_rejected_before_network_operation():
     scanner=ImpacketScanner();scanner.initialize(NetworkTarget("192.0.2.10","network",["198.51.100.0/24"]))
     result=scanner.run_scan()
     assert result.status is ExecutionStatus.FAILED and "scope" in result.message.lower()
+
+
+def test_ldap_reachability_check_works_with_the_real_library(monkeypatch):
+    """ldap3 returns None from a successful open(); the check once took that for a failure."""
+    pytest.importorskip("ldap3")
+    import socket
+    listener=socket.create_server(("127.0.0.1",0))
+    monkeypatch.setenv("TREATMIND_LDAP_URL",f"ldap://127.0.0.1:{listener.getsockname()[1]}")
+    for name in ("TREATMIND_LDAP_USERNAME","TREATMIND_LDAP_PASSWORD","TREATMIND_LDAP_ALLOW_ANONYMOUS"):monkeypatch.delenv(name,raising=False)
+    try:
+        scanner=LDAPScanner();scanner.initialize(NetworkTarget("127.0.0.1","network",["127.0.0.1"]))
+        assert scanner.run_scan().status is ExecutionStatus.COMPLETED
+    finally:listener.close()
+    scanner=LDAPScanner(timeout=1);scanner.initialize(NetworkTarget("127.0.0.1","network",["127.0.0.1"]))
+    assert scanner.run_scan().status is ExecutionStatus.FAILED

@@ -122,7 +122,8 @@ class LDAPScanner(InfrastructureScanner):
             if not (username and password) and not anonymous_allowed:
                 conn=ldap3.Connection(server,receive_timeout=self.timeout,auto_bind=False,raise_exceptions=False)
                 self.connection=conn
-                if not conn.open():raise ConnectionError("LDAP TCP connection failed")
+                # ldap3 returns None from a successful open() and raises when it cannot connect.
+                if conn.open() is False or getattr(conn,"closed",False):raise ConnectionError("LDAP TCP connection failed")
                 data={"host":self.host,"port":self.port,"transport":"LDAPS" if self.use_ssl else "LDAP (cleartext)","tls_verified":self.use_ssl,"bound":False,"anonymous_bind_tested":False,"root_dse":{}}
             else:
                 conn=ldap3.Connection(server,user=username,password=password,receive_timeout=self.timeout,auto_bind=False,raise_exceptions=False)

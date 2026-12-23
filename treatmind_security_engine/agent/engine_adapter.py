@@ -33,7 +33,7 @@ class ToolSelection:
 
 
 class EngineAdapter:
-    __slots__ = ("registry", "engine", "_policy_engine", "_policy_locked", "_timeouts_enforced", "__weakref__")
+    __slots__ = ("registry", "engine", "_policy_engine", "_policy_locked", "_timeouts_enforced", "decision_observer", "__weakref__")
 
     def __setattr__(self, name, value):
         if (name in {"policy_engine", "_policy_engine", "_policy_locked", "_timeouts_enforced"}
@@ -52,6 +52,8 @@ class EngineAdapter:
         the engine accepts deadlines and process isolation is available; True
         requires enforcement (ValueError if impossible); False disables it."""
         self._policy_locked = False
+        # Told about each decision after it is made. It receives the immutable decision and cannot change it.
+        self.decision_observer = None
         if not isinstance(registry, ToolRegistry):
             raise TypeError("registry must be a ToolRegistry")
         if engine is not None and not isinstance(engine, SecurityEngine):
@@ -151,6 +153,11 @@ class EngineAdapter:
                 context, selection.tool_id, selection.operation_id, step_id,
                 mode=RequestedExecutionMode.AUTOMATIC, parameters={},
             )
+            if self.decision_observer is not None:
+                try:
+                    self.decision_observer(effective_assessment_id, step_id, decision)
+                except Exception:
+                    pass  # an observer problem must neither block nor permit an execution
             if decision.decision is not PolicyDecisionType.ALLOW:
                 raise PermissionError(f"policy denied {selection.tool_id}.{selection.operation_id}: {decision.reason_code}")
             trusted = trusted_execution_binding(selection.tool_id)

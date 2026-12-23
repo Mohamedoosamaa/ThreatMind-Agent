@@ -18,12 +18,13 @@ from typing import Any, Callable, Protocol
 from uuid import uuid4
 
 from ..events.models import AgentEvent, EventSeverity, EventType
+from ..events.service import append_agent_event, ensure_event_log
 from ..policy.engine import AssessmentContext
 from ..targets.base_target import BaseTarget
 from .coverage import CoverageReport, ExecutionOutcome
 from .engine_adapter import EngineAdapter, ToolSelection
 from .fallback import FallbackOutcome
-from .evidence import EvidenceRecord, EvidenceReference, MAX_EVIDENCE_BYTES
+from .evidence import EvidenceRecord, EvidenceReference, MAX_EVIDENCE_BYTES, execution_evidence
 from .models import AgentPlan, TargetReference
 from .planner import DeterministicPlanner, PlanningResult
 from .providers import PlannerUnavailableError
@@ -496,6 +497,8 @@ class SQLiteAssessmentRepository:
                         (number, name, _utc_now().isoformat()))
                     self._connection.execute(f"PRAGMA user_version={int(number)}")
                 version = number
+            with self._transaction():
+                ensure_event_log(self._connection)
 
     def schema_version(self) -> int:
         with self._lock:
@@ -594,6 +597,7 @@ class SQLiteAssessmentRepository:
             (event.event_id, event.assessment_id, event.sequence, event.timestamp.isoformat(), event.event_type.value,
              event.source_component, event.tool_id, event.severity.value if event.severity else None,
              json.dumps(event.to_dict(), ensure_ascii=False, separators=(",", ":"))))
+        append_agent_event(self._connection, event)
         return event
 
     def create_assessment(self, target: TargetReference, assessment_id: str | None = None):
@@ -922,9 +926,9 @@ class SQLiteAssessmentRepository:
         """Steps with a tool.started event and no later completed/failed/interrupted event."""
         open_steps: dict[str, dict] = {}
         rows = self._connection.execute(
-            "SELECT event_type,tool_id,event_json FROM events WHERE assessment_id=? AND event_type IN (?,?,?,?) "
+            "SELECT event_type,tool_id,event_json FROM events WHERE assessment_id=? AND event_type IN (?,?,?,?,?) "
             "ORDER BY sequence", (assessment_id, EventType.TOOL_STARTED.value, EventType.TOOL_COMPLETED.value,
-                                  EventType.TOOL_FAILED.value, EventType.TOOL_INTERRUPTED.value)).fetchall()
+                                  EventType.TOOL_FAILED.value, EventType.TOOL_SKIPPED.value, EventType.TOOL_INTERRUPTED.value)).fetchall()
         for row in rows:
             payload = json.loads(row["event_json"]).get("payload", {})
             step_id = payload.get("step_id")
@@ -1213,6 +1217,19 @@ class AgentRuntime:
         self.repository = lifecycle.repository
         self.planner = planner
         self.adapter = adapter
+        # Opt-in platform behavior; library callers keep the original behavior.
+        self.capture_evidence = False
+        self.execution_observer: Callable[[str, str, Any], Any] | None = None
+        self.observer_errors = 0
+
+    def _observe(self, assessment_id: str, tool_id: str, execution: Any) -> None:
+        """Hand a finished execution to the platform store before its events are published."""
+        if self.execution_observer is None:
+            return
+        try:
+            self.execution_observer(assessment_id, tool_id, execution)
+        except Exception:
+            self.observer_errors += 1  # reported by system health; it never changes an assessment's outcome
 
     def prepare(self, target: BaseTarget, objective: str, assessment_id: str | None = None) -> PreparedAssessment:
         with self.repository.active_operation():
@@ -1346,6 +1363,7 @@ class AgentRuntime:
         execution_target = self._snapshot_target(target, record, persisted_plan)
         _, plan = self.lifecycle.start_execution(assessment_id, supplied_plan)
         results = []
+        completed_runs = declined_runs = 0
         try:
             for step in plan.steps:
                 if self.lifecycle.cancellation_requested(assessment_id):
@@ -1372,8 +1390,15 @@ class AgentRuntime:
                     failed = False
                     for execution in getattr(result, "executions", ()):
                         status = getattr(execution.status, "value", str(execution.status))
-                        event_type = EventType.TOOL_COMPLETED if status == "COMPLETED" else EventType.TOOL_FAILED
-                        failed = failed or status != "COMPLETED"
+                        # The scanner looked at this input and declined it before starting, for example a
+                        # PE parser given an ELF file. Other tools in the plan can still assess the target.
+                        declined = status in ("NOT_SUPPORTED", "SKIPPED")
+                        event_type = (EventType.TOOL_COMPLETED if status == "COMPLETED" else
+                                      EventType.TOOL_SKIPPED if declined else EventType.TOOL_FAILED)
+                        failed = failed or not (status == "COMPLETED" or declined)
+                        completed_runs += status == "COMPLETED"
+                        declined_runs += declined
+                        self._observe(assessment_id, step.tool_id, execution)
                         payload = {"step_id": step.step_id, "status": status,
                                    "duration_seconds": max(0.0, float(execution.duration_seconds)),
                                    "finding_count": len(execution.findings)}
@@ -1382,6 +1407,8 @@ class AgentRuntime:
                             # Other statuses are pre-execution refusals by the scanner itself.
                             payload.update({"outcome_certainty": "uncertain" if status == "FAILED" else "not_started",
                                             "automatic_retry": False, "recovery": "operator_review_required"})
+                        if declined:
+                            payload["recovery"] = "not_required"
                         details = getattr(execution, "details", None) or {}
                         if details.get("timeout_enforced") is True:
                             payload["timeout_enforced"] = True
@@ -1389,7 +1416,10 @@ class AgentRuntime:
                             if payload["timed_out"]:
                                 payload["termination"] = str(details.get("termination", "unknown"))[:32]
                         self.event_bus.emit(assessment_id, event_type, payload, tool_id=step.tool_id,
-                                            severity=None if status == "COMPLETED" else EventSeverity.ERROR)
+                                            severity=(None if status == "COMPLETED" else
+                                                      EventSeverity.WARNING if declined else EventSeverity.ERROR))
+                        if self.capture_evidence and status == "COMPLETED":
+                            self.event_bus.collect_evidence(assessment_id, step.tool_id, execution_evidence(execution))
                         for finding in execution.findings:
                             self.event_bus.emit(assessment_id, EventType.FINDING_CREATED,
                                                 {"finding_id": finding.finding_id,
@@ -1406,6 +1436,9 @@ class AgentRuntime:
                     return AssessmentExecution(self.lifecycle.finish_cancellation(assessment_id), tuple(results))
                 if failed:
                     raise RuntimeError("scanner_execution_failed")
+            if declined_runs and not completed_runs:
+                # Every tool declined the target. Reporting success would hide that nothing was assessed.
+                raise RuntimeError("no_scanner_completed")
             self._record_execution_coverage(assessment_id)
             completed = self.lifecycle.transition(assessment_id, AssessmentState.COMPLETED)
             return AssessmentExecution(completed, tuple(results))
