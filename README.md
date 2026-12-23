@@ -1,6 +1,17 @@
 # TreatMind Security Engine
 
-Standalone, scope-controlled Python security assessment module. Phase 1 provides target validation, plugin lifecycle, orchestration, and normalized findings. Phase 2 adds read-only reconnaissance using DNS, WHOIS, RDAP, domain parsing, Shodan, and Censys. Phase 3 adds active conservative Nmap assessment, offline packet analysis, network range analysis, and local interface inventory.
+TreatMind assesses systems and files that you are authorized to assess. It has 62 registered tools, and one set of rules decides what may run. It offers a
+command line, a local dashboard with its own API, and a Python interface. In the dashboard, a rule-based agent plans each assessment; the command line runs
+the tools that fit the target.
+
+| Part | State |
+|---|---|
+| 62 tools: 20 Red Team, 23 Blue Team, 19 used by both | In the code. 53 passed a controlled run on Linux; see the [tool status report](docs/TOOL_STATUS_REPORT.md) |
+| Built-in planner, rules, approvals, audit log, dashboard, reports | Working, tested on Linux |
+| Planning with an AI provider (Anthropic, SovereignEG) | In the code, optional, never tried with a real account |
+| Links between findings of different tools | Working for Nmap and Impacket when host and port are the same. Three other kinds are in the code, but have no test and never appeared in a real run |
+| Reusable workflows (`WorkflowService`) | In the code, not used by any command or page |
+| Automatic response, such as blocking or quarantine | Not implemented. Findings contain advice only |
 
 ## Quick start
 
@@ -126,6 +137,9 @@ CENSYS_API_ID=
 CENSYS_API_SECRET=
 ```
 
+Other tools have settings too. The dashboard shows them on the page of each tool, and `treatmind_security_engine/registry/dependency_manifest.py` lists all of
+them. `.env.example` does not contain every variable: the dashboard token and the planner settings are missing there.
+
 The engine does not load `.env` automatically. It reads environment variables directly and never includes credential values in results. Missing package dependencies result in `NOT_INSTALLED`; missing API credentials result in `REQUIRES_CONFIGURATION`.
 
 ## Run
@@ -157,7 +171,7 @@ python -m treatmind_security_engine.cli --target .\captures\lab.pcap --type pcap
 python -m treatmind_security_engine.cli --target Ethernet --type interface --scope Ethernet
 ```
 
-Nmap profiles are `discovery` (host discovery only), `safe` (TCP connect scan, service/version detection, top 100 TCP ports, timing template 2), opt-in `full_safe` (TCP connect scan, service/version detection, ports 1–65535, timing template 2), and `custom` (TCP connect scan, service/version detection, validated TCP ports/ranges supplied with `--ports`). Examples include `--nmap-profile custom --ports 22,80,443` and `--nmap-profile custom --ports 1-1000,8080,8443`. The default profile is `safe`; full and custom scans require explicit selection. Invalid or empty port expressions are rejected and never fall back to another profile. The CLI options are `--nmap-profile`, `--ports`, `--nmap-timeout`, and `--nmap-host-timeout`; they apply only to `--type network`. Environment alternatives are `TREATMIND_NMAP_PROFILE`, `TREATMIND_NMAP_PORTS`, `TREATMIND_NMAP_TIMEOUT`, and `TREATMIND_NMAP_HOST_TIMEOUT`.
+Nmap profiles are `discovery` (host discovery only), `safe` (TCP connect scan, service/version detection, top 100 TCP ports, timing template 2), `connect` (like `safe`, but without version detection), opt-in `full_safe` (TCP connect scan, service/version detection, ports 1–65535, timing template 2), and `custom` (TCP connect scan, service/version detection, validated TCP ports/ranges supplied with `--ports`). Examples include `--nmap-profile custom --ports 22,80,443` and `--nmap-profile custom --ports 1-1000,8080,8443`. The default profile is `safe`; full and custom scans require explicit selection. Invalid or empty port expressions are rejected and never fall back to another profile. The CLI options are `--nmap-profile`, `--ports`, `--nmap-timeout`, and `--nmap-host-timeout`; they apply only to `--type network`. Environment alternatives are `TREATMIND_NMAP_PROFILE`, `TREATMIND_NMAP_PORTS`, `TREATMIND_NMAP_TIMEOUT`, and `TREATMIND_NMAP_HOST_TIMEOUT`.
 
 python-nmap's `scan(timeout=...)` is the Python child-process wall-clock deadline and terminates the Nmap process when it expires. Nmap `--host-timeout` bounds an individual host and may cause that host's scan to be incomplete. The two limits are reported separately; both are capped at 1800 seconds, and the host limit may not exceed the process limit. Unset defaults scale by profile and custom port count. `TREATMIND_NMAP_MAX_HOSTS` defaults to 256 and caps network size. Reports carry profile, selected port range, timeout settings, Nmap timestamps, and scanner coverage details. Open services are observations; service/version banners alone do not confirm vulnerabilities or CVE applicability. No CVE matching or exploit execution is performed. No NSE scripts, spoofing, or denial-of-service probes are used. The adapter consumes python-nmap's dictionary returned by `PortScanner.scan()` and remains compatible with PortScanner-like objects. Returned hosts are checked against both the requested target and its authorized scope before evidence is accepted. Live Scapy capture is available through the Python API only and requires an explicitly selected authorized interface; it is bounded to at most 10 seconds and 2,000 packets. Packet summaries omit payload contents. Captures may contain sensitive metadata; handle reports accordingly.
 
@@ -223,7 +237,7 @@ python -m playwright install chromium
 
 Browser-based scanners may require a local browser installation and driver. WAF fingerprinting uses WAFW00F's JSON output mode and disables its redirect following so it does not probe a different host. Missing browsers, commands, proxy configuration, or Python modules are reported as explicit dependency/configuration statuses.
 
-Phase 4 tests use a local HTTP test server for real Requests, HTTPX, aiohttp, and HTML adapter behavior, including an out-of-scope redirect. They do not run Selenium or Playwright against a real browser, invoke WAFW00F against an external service, or capture traffic through a real mitmproxy instance.
+Phase 4 tests use a local HTTP test server for real Requests, HTTPX, aiohttp, and HTML adapter behavior, including an out-of-scope redirect. `tests/test_web.py` also runs Selenium and Playwright in a real browser when one is installed. No test sends WAFW00F to an outside service.
 
 ## API security assessment
 
@@ -302,7 +316,7 @@ The five scanners run together for an `auth` target. Missing JWT token or key co
 
 Phase 8 adds a `BinaryTarget` and ten adapters registered through `PluginManager`: pefile (PE), LIEF (PE/ELF/Mach-O), Capstone (bounded disassembly), Keystone (approved benign instruction encoding), Ropper (static gadget inventory), pwntools (offline ELF metadata), angr (bounded CFG in a disposable worker), Frida (explicit process identification only), Unicorn (synthetic code in a disposable emulator worker), and Construct (fixed-size header parsing). The pipeline uses the normal `SecurityOrchestrator`; format-incompatible adapters report `SKIPPED`, missing packages report `NOT_INSTALLED`, and tools requiring opt-in inputs report `REQUIRES_CONFIGURATION`.
 
-Install the project and development dependencies into the active virtual environment with `python -m pip install -e ".[dev]"`. The Phase 8 libraries are declared in `pyproject.toml` and `requirements.txt`; Ropper is conditionally installed only on Python before 3.14 due to its current `filebytes` build incompatibility.
+Install the project with these libraries with `python -m pip install -e ".[binary]"`. The versions are declared in `registry/dependency_manifest.py` and `pyproject.toml`; Ropper is conditionally installed only on Python before 3.14 due to its current `filebytes` build incompatibility.
 
 The target validates readability, explicit scope, file-size cap, format signature, and supported header structure before analysis. It calculates SHA-256 incrementally and records file name, extension, size, detected format, architecture when available, and modification time. PE/ELF/Mach-O parsers inspect the supplied file as data; no adapter executes it. Findings include the file identity and hash. PE hardening observations (for example, writable/executable sections or missing ASLR/DEP metadata) are not asserted to be exploitable vulnerabilities.
 
@@ -331,11 +345,32 @@ Example result shape (illustrative only; not a scan result):
 }
 ```
 
-Platform notes: Windows PEfile, LIEF, Capstone, Keystone, pwntools ELF reading, angr, Unicorn, and Construct wheels installed and were exercised under this Windows 11/Python 3.14.5 environment. The Frida package imported successfully; process enumeration was tested with a mocked device only. Ropper could not be installed here: its `filebytes` build dependency fails with `AttributeError: module 'ast' has no attribute 'Str'` on Python 3.14. The project marks Ropper unavailable on Python 3.14; use an older supported Python environment where its dependency can build. Frida is installed, but no authorized application process was attached or instrumented; by design, this adapter only enumerates an exact process name when `TREATMIND_FRIDA_ISOLATED=1` and otherwise requires configuration. Linux package compatibility was not tested in this Windows session. Some native tools may need platform-specific compilers, libraries, or supported wheels.
+Platform notes: Windows PEfile, LIEF, Capstone, Keystone, pwntools ELF reading, angr, Unicorn, and Construct wheels installed and were exercised under this Windows 11/Python 3.14.5 environment. The Frida package imported successfully; process enumeration was tested with a mocked device only. Ropper could not be installed here: its `filebytes` build dependency fails with `AttributeError: module 'ast' has no attribute 'Str'` on Python 3.14. The project marks Ropper unavailable on Python 3.14; use an older supported Python environment where its dependency can build. Frida is installed, but no authorized application process was attached or instrumented; by design, this adapter only enumerates an exact process name when `TREATMIND_FRIDA_ISOLATED=1` and otherwise requires configuration. That describes the first tests on Windows. Since then, all ten passed a controlled run on Linux with Python 3.13. Some native tools may need platform-specific compilers, libraries, or supported wheels.
 
 Troubleshooting: if an adapter reports `NOT_INSTALLED`, install the Phase 8 requirements for the active interpreter. If a format adapter is `SKIPPED`, the detected format is incompatible. A malformed header fails validation or that parser's execution. Ropper reports `NOT_INSTALLED` on Python 3.14 unless separately made available in a compatible environment. Frida will not attach to a process; set the isolated-test opt-in and exact process name only for an authorized lab app. Check `details` and individual execution statuses rather than treating skipped tools as completed.
 
-`tests/test_binary.py` uses generated minimal PE/ELF and raw fixtures. The real tests exercise PE parsing, LIEF ELF parsing, Capstone disassembly, Keystone encoding, pwntools metadata, angr CFG, Unicorn emulation of synthetic bytes, and Construct parsing. Ropper is dependency-unavailable on this interpreter; Frida dynamic instrumentation is unverified and intentionally not performed. No unknown program was run, no external service was contacted, and the tests do not establish functionality on Linux or every supported binary architecture.
+`tests/test_binary.py` uses generated minimal PE/ELF and raw fixtures. The real tests exercise PE parsing, LIEF ELF parsing, Capstone disassembly, Keystone encoding, pwntools metadata, angr CFG, Unicorn emulation of synthetic bytes, and Construct parsing. Ropper is dependency-unavailable on this interpreter; Frida dynamic instrumentation is unverified and intentionally not performed. No unknown program was run, no external service was contacted, and the tests do not cover every supported binary architecture.
+
+## Blue Team analysis
+
+23 tools examine evidence and this machine. They run from the dashboard, or on the command line with the target types `artifact`, `log`, `config`, `manifest`,
+`certificate`, `memory`, `directory` and `host`. `--blue-team` adds the tools that also support an IP address, domain, capture or executable file.
+
+| Area | Tools |
+|---|---|
+| Malware | `yara`, `yara-x`, `file-triage`, `oletools` |
+| Threat intelligence | `ioc-match`, `virustotal`, `abuseipdb`, `misp` |
+| Detection, logs, network | `sigma`, `log-analysis`, `suricata`, `capture-anomaly` |
+| SIEM | `elasticsearch`, `splunk` |
+| Forensics and monitoring | `volatility3`, `file-integrity`, `host-monitor` |
+| Cloud | `cloudtrail`, `checkov` |
+| Hardening and dependencies | `config-audit`, `lynis`, `x509-audit`, `pip-audit` |
+
+`virustotal`, `abuseipdb`, `misp`, `elasticsearch` and `splunk` need an account or a server and were never tried with the real service.
+
+```bash
+treatmind-recon --target auth.log --type log --scope auth.log --summary
+```
 
 ## Unified findings and risk assessment
 
@@ -355,7 +390,7 @@ The normalizer retains each original finding and evidence dictionary, source too
 
 Deduplication is deterministic and deliberately conservative. Findings must have the same target and affected asset, plus either a matching CVE (with compatible endpoint) or matching technical evidence with a shared explicit issue identifier. The `Finding` model checks CVE identifier syntax only; it does not verify that a CVE exists or applies to the affected asset. Otherwise the descriptions must be near-identical, the endpoint compatible, and the classification or CWE aligned. Similar titles, broad categories, and shared hostnames alone do not merge findings. Canonical IDs hash normalized issue content; merged results preserve all source IDs, source scanners, original records, evidence records, references, and the reason for merging. Independent scanner support raises confidence but leaves one canonical risk item.
 
-Correlation rules only link distinct findings when successful, non-mocked scanners provide matching technical evidence. Current relationships include exposed service plus infrastructure configuration, web plus TLS configuration, related authentication configuration, and a binary artifact tied to infrastructure evidence. A correlation stores the relationship type, scanner names, matching evidence, and a confidence score. It is explicitly a relationship between observations, not proof of exploitability. No machine-learning or MITRE ATT&CK mapping dependency was added; ATT&CK mappings remain omitted unless a future finding can support a verified mapping.
+Correlation rules only link distinct findings when successful, non-mocked scanners provide matching technical evidence. Current relationships include exposed service plus infrastructure configuration, web plus TLS configuration, related authentication configuration, and a binary artifact tied to infrastructure evidence. A correlation stores the relationship type, scanner names, matching evidence, and a confidence score. It is explicitly a relationship between observations, not proof of exploitability. Nmap and Impacket findings are linked when both recorded the same host and the same TCP port, also a custom one. The other relationships have no test and did not appear in a real run so far. No machine-learning or MITRE ATT&CK mapping dependency was added; ATT&CK mappings remain omitted unless a future finding can support a verified mapping.
 
 Risk scoring uses a 0–100 scale. For each source finding, confidence is `reported_confidence × (0.4 + 0.6 × evidence_quality) × provenance_factor × execution_factor`. Evidence quality is zero when evidence is empty; otherwise it is `min(0.95, 0.35 + 0.15 × min(populated_evidence_fields, 4))`. Provenance factors are live 1.0, static/local 0.9, unknown 0.75, unverified 0.6, and mocked 0.0. Completed execution has factor 1.0, failed 0.2, and other non-completed states 0.15. Confidence is capped and combined across independent scanners with `1 − ∏(1 − confidenceᵢ)`, using one best observation per scanner.
 
@@ -423,13 +458,13 @@ All report formats are generated from a shared view of the existing consolidated
 
 Generated names are derived from a sanitized target label and assessment ID. Report files are resolved and written below the configured output directory. The generator never opens a report. The output directory may be created if absent. JSON is deterministic in key ordering; assessment timestamps and generated assessment identifiers remain those from the assessment.
 
-Install the report dependency together with the engine and development tools:
+JSON, HTML and CSV need no package. For PDF, install ReportLab:
 
 ```powershell
-python -m pip install -e ".[dev]"
+python -m pip install -e ".[reporting]"
 ```
 
-ReportLab is the only Phase 10 runtime dependency addition and supports the project's Python 3.14 environment. The optional REST API was not added: the public Python API covers in-process integration without adding a server, persistence layer, or new network-facing assessment surface. A REST adapter can be designed later around these public entry points with its own authorization and resource limits.
+The dashboard has a local HTTP interface under `/api/v1/`; see [Platform architecture](docs/PLATFORM_ARCHITECTURE.md). It serves this machine only and needs the dashboard token.
 
 CLI reporting is opt-in and preserves the existing JSON behavior when `--report-format` is omitted. Examples:
 
@@ -466,7 +501,7 @@ flowchart LR
 
 TreatMind components can integrate by constructing the appropriate existing target class with an explicit scope, calling the synchronous `SecurityEngine.run_assessment`, then consuming the returned `AssessmentResult` or writing a supported report. Scanner statuses (`COMPLETED`, `FAILED`, `SKIPPED`, `NOT_INSTALLED`, `NOT_SUPPORTED`, `REQUIRES_CONFIGURATION`, and `NOT_TESTED`) stay attached to executions and consolidated coverage. A missing or incomplete scanner is not represented as a clean check. The engine remains independently usable; no companion TreatMind service or REST server is assumed.
 
-Phase 10 tests use synthetic findings and a stub scanner; the CLI test stubs orchestration, so no external targets are contacted. Focused validation covers all four formats, empty and large reports, long/Unicode text, HTML escaping, secret and path redaction, generated filenames, output directory errors, scoped Python API behavior, scanner selection, and legacy CLI JSON. These checks do not alter the Phase 8 limits: Ropper remains unavailable on Python 3.14 because its `filebytes` dependency fails to build, Frida process instrumentation remains unverified, no live target assessment has been performed, and Linux compatibility has not been established.
+Phase 10 tests use synthetic findings and a stub scanner; the CLI test stubs orchestration, so no external targets are contacted. Focused validation covers all four formats, empty and large reports, long/Unicode text, HTML escaping, secret and path redaction, generated filenames, output directory errors, scoped Python API behavior, scanner selection, and legacy CLI JSON. These checks do not alter the Phase 8 limits: Ropper remains unavailable on Python 3.14 because its `filebytes` dependency fails to build, and Frida process instrumentation remains unverified.
 
 ## Optional agent planning provider
 
@@ -475,8 +510,8 @@ The deterministic planner remains the default. Integrators can explicitly supply
 Agent evidence can be stored explicitly with `EventBus.collect_evidence`. The
 runtime validates a bounded, secret-rejecting JSON payload, binds it to a tool
 in the persisted plan, and atomically commits its SQLite record and reference
-event. No scanner output is collected automatically and no file paths are
-accepted. See [Phase 7 evidence records](docs/PHASE7_EVIDENCE.md).
+event. In the dashboard, the output of each tool is cleaned, shortened and stored
+as evidence automatically. File paths are not accepted. See [Phase 7 evidence records](docs/PHASE7_EVIDENCE.md).
 
 The read-only terminal dashboard displays persisted assessment state and events
 without executing tools. Use `python -m treatmind_security_engine.agent.dashboard
@@ -509,7 +544,7 @@ the LLM and workflow definitions cannot mutate active policy. See
 
 Assessment history supports bounded keyset pages and state filtering, while
 event replay uses stable per-assessment sequence cursors. The web API limits
-history and event pages and remains read-only. See
+history and event pages. See
 [Phase 15 history and replay](docs/PHASE15_HISTORY_REPLAY.md).
 
 The web dashboard also provides authenticated Server-Sent Events with
@@ -525,12 +560,26 @@ runtime, stored synthetic evidence, event replay, and reporting using a
 recording engine. It never invokes scanner code. See
 [Phase 21 safe integration](docs/PHASE21_SAFE_INTEGRATION.md).
 
-See the [operator guide](docs/PHASE23_OPERATOR_GUIDE.md) for deployment,
-dashboard-token, evidence, and verification boundaries.
+| Command | Purpose |
+|---|---|
+| `treatmind-recon` | Assess one target from the command line |
+| `treatmind-web-dashboard` | Local web dashboard and its API |
+| `treatmind-dashboard` | Read-only terminal view of stored assessments |
+| `treatmind-verify` | Controlled test of each tool with sample data |
+| `treatmind-audit` | List, check, back up and checkpoint the audit log |
 
-Installed packages expose `treatmind-dashboard` and
-`treatmind-web-dashboard` console commands alongside the existing
-`treatmind-recon` command. See [Phase 19 deployment](docs/PHASE19_DEPLOYMENT.md).
+The files `docs/PHASE*.md` describe earlier states of the project. Where they differ from this page, this page is right.
+
+## Known limits
+
+- In the dashboard, an assessment stops at the first tool that fails. The command line continues. `oletools` fails on executable files, so the assessment of
+  such a file as "suspicious file" stops there and YARA does not run.
+- The dashboard offers no API target, so `schemathesis` runs only from the command line. Its SMB check (`impacket`) is always skipped, because the page has no
+  field for the SMB permission. Links between Nmap and Impacket findings therefore need the command line or Python.
+- New reports can be created only until the dashboard restarts.
+- The controls work on Linux only. On Windows and macOS nearly every operation asks.
+- One shared token, no user accounts, plain HTTP on this machine only.
+- More: [Requirements status](docs/REQUIREMENTS_STATUS.md).
 
 ## Capability awareness and controlled fallback
 
@@ -551,7 +600,7 @@ extra and Anthropic credentials resolved by the official SDK (`ANTHROPIC_API_KEY
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `TREATMIND_PLANNER_PROVIDER` | unset (`none`) | `claude` enables the provider |
+| `TREATMIND_PLANNER_PROVIDER` | unset (`none`) | `claude` or `sovereigneg` enables that provider. SovereignEG reads its key from `SOVEREIGNEG_API_KEY` |
 | `TREATMIND_PLANNER_MODEL` | `claude-opus-5-5` | model ID |
 | `TREATMIND_PLANNER_TIMEOUT_SECONDS` | `30` | per-request SDK timeout (0–600 seconds, exclusive of 0) |
 | `TREATMIND_PLANNER_MAX_RETRIES` | `1` | SDK retries (0–5); the planner deadline bounds the total |
@@ -576,9 +625,9 @@ Without consent the plan is made by the built-in rules.
 runs every scanner in its own process group and kills the group (SIGTERM, then SIGKILL after a grace period) at
 the registry timeout. The step is recorded `FAILED` with `timed_out`, `timeout_enforced` and
 `outcome_certainty: "uncertain"`, and is **never retried automatically**. Set `TREATMIND_SCANNER_START_METHOD`
-(`fork`, `forkserver`, `spawn`) to change the start method. The standalone `treatmind-recon` command keeps its
-previous behaviour (each scanner's own internal timeouts) unless you add `--scanner-timeout SECONDS` (1–3600),
-which applies the same process-group deadline to every scanner it runs. Python 3.12+ warns when forking a multi-threaded
+(`fork`, `forkserver`, `spawn`) to change the start method. In the standalone `treatmind-recon` command, tools behind
+the kernel limit, library gate or browser gate also run in their own process with the registry timeout. The others use their own
+internal timeouts unless you add `--scanner-timeout SECONDS` (1–3600), which applies the deadline to every scanner. Python 3.12+ warns when forking a multi-threaded
 process; a child that deadlocks is still killed at its deadline.
 
 **Interrupted operations.** On startup, assessments left active by a crashed process become `INTERRUPTED` (not
@@ -603,9 +652,8 @@ least one scanner failed, `2` incomplete coverage *or* a usage error. `--exit-co
 scanner failed, `2` usage error only, `3` incomplete coverage. Dashboards: `0` normal exit, `2` configuration or
 read error (including usage errors).
 
-**Human approval is not implemented.** `AuthorizationReference` is unsigned binding metadata;
-`is_verified_human_approval` is always `False`. A reference can cause a denial when it does not match the step,
-but it never enables anything the active `ExecutionPolicyConfig` does not already enable. Nothing in TreatMind
-should be described as "human-approved".
+**What an approval proves.** A person approves an operation in the dashboard, in the terminal, with `--approve`, or through `Authorization` in Python. The
+audit log records the answer. TreatMind has one shared token and no user accounts, so it cannot prove who that person was. The older
+`AuthorizationReference` of the agent is something else: unsigned metadata that enables nothing.
 
 See `docs/PHASE26_REMEDIATION_REPORT.md` and `CHANGELOG.md`.
