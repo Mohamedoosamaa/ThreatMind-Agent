@@ -1,7 +1,8 @@
 # Tool status report
 
 Measured on 23 December 2026 on Ubuntu 24.04 with Python 3.13.18, using `treatmind-verify --allow-external`. All 62 tools were
-tried in the **same environment, in one run**. Each tool was run for real against sample data or a service on the same machine.
+tried **in one run on the same machine**. 61 of them use the Python 3.13.18 environment. Checkov runs in its own environment with Python
+**3.12.3**; earlier versions of this report wrongly counted it as proven on 3.13. Each tool was run for real against sample data or a service on the same machine.
 Mocked unit tests do not count as proof here.
 
 ## Counts
@@ -38,7 +39,7 @@ The dashboard showed **51** and an earlier report said **52**. Both came from th
   the environment it was made in. The report also said that `netifaces` has no build for Python 3.13. That was wrong too: no
   ready-made package exists, but it builds from source with a C compiler.
 
-`netifaces` is now installed and tested in the same environment as all other tools, so the dashboard and this report agree on **52**.
+`netifaces` is now installed and tested in the main environment, so the dashboard and this report agree on **52**.
 The dashboard now names the Python version next to the number. Your number depends on what is installed and configured on
 your machine.
 
@@ -60,7 +61,8 @@ registry are part of these 62, not extra ones.
 - `docker`: a container made from an empty local image, named in `TREATMIND_VERIFY_CONTAINER`.
 - `ldap3`: a local OpenLDAP server, named in `TREATMIND_LDAP_URL`.
 - `playwright`: Chromium revision 1243 in place of the 1260 that Playwright 1.66 expects.
-- `checkov`: in its own virtual environment, because its dependencies conflict with other tools.
+- `checkov`: in its own virtual environment with Python 3.12.3, because its dependencies conflict with other tools.
+- `lynis`: ran as administrator. A later measurement showed that it also runs `apt-get update` on the host, so it is not read-only.
 - `netifaces`: built from source.
 
 ## Shared dependencies
