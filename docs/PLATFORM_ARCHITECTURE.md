@@ -8,9 +8,22 @@ Browser (/app/)  --  /api/v1  --  PlatformService
                                     |-- EventService    one ordered, persistent event log
                                     |-- PlatformStore   targets, findings, controlled tests, queries
                                     |-- health checks and controlled tests
-                                    `-- RuntimeDashboardController -> AgentRuntime -> EngineAdapter -> scanner
-                                                                          planner       scope + policy
+                                    `-- RuntimeDashboardController -> AgentRuntime -> EngineAdapter -.
+                                                                          planner       scope + rules |
+Command line, treatmind-verify, SecurityEngine, SecurityOrchestrator, create_runtime() ---------------+
+                                                                                                      v
+                          rules -> answers -> audit record -> control -> tool in its own process -> end record
 ```
+
+| Part | Files |
+|---|---|
+| Rules: what an operation will do this time | `policy/operation_risk.py`, reviewed facts in `registry/platform_catalog.py` |
+| Approvals, consents, acknowledged requests | `policy/approvals.py` |
+| Audit records, checkpoint, backup | `policy/audit.py`, command `treatmind-audit` |
+| Controls while a tool runs | `core/kernel_limit.py`, `core/run_guard.py`, `core/name_resolution.py` |
+| Where each credential may go | `core/credentials.py` |
+| Packages, programs, settings | `registry/dependency_manifest.py` |
+| Installer and its report | `dependencies/`, `tools/` |
 
 ## Decisions
 
@@ -20,8 +33,25 @@ step. The new decision observer is told the result afterwards and cannot change 
 **Two registries.** `build_default_tool_registry()` still returns the original 11 tools, so existing integrations behave as
 before. `build_platform_tool_registry()` returns all 62 and is used by the dashboard.
 
-**Restricted by default.** A tool that contacts a target or an external service is off until an operator allows it with
-`--enable-operation TOOL.OPERATION`. DNS lookups are the one exception, as before.
+**One set of rules at every entry point.** Each supported way to start a tool goes through the same steps. A test sends all 62 operations through
+the entry points and compares the answers. Scanner classes, `EngineAdapter`, `PolicyEngine`, the planners and `core.isolation` are internal parts;
+a program that calls them directly goes around the rules, and no library can prevent that.
+
+**An operation runs by itself only behind a tested control.** Local, read-only or "only a `GET`" is not enough. Each control tests itself on the running
+system, also after a kernel update. If the test fails or does not exist there, the operation asks.
+
+| Control | How | What it does not cover |
+|---|---|---|
+| Kernel limit | The Linux kernel refuses network sockets to the tool and every program it starts | Reading and writing files |
+| Library gate | Each request is checked inside the Python library before it is sent, and each connection by Python itself | Native code |
+| Browser gate | The browser cannot reach any host. TreatMind fetches the permitted content for it | Defects in the browser itself |
+| Arguments only | TreatMind chooses the arguments. Nothing watches the program | Everything the program does by itself, so these always ask |
+
+**No record, no run.** Approvals, consents and acknowledged requests are written to a hash-chained log before the tool starts. If that fails, the tool
+does not start. The log is tamper-evident, not tamper-proof.
+
+**The planner cannot answer.** Only an entry point for people creates an `Authorization`. The planner, an AI provider and text from a target have no way to
+add to it. Dashboard answers belong to the preview that was shown, work once and end after 15 minutes.
 
 **Separate status fields.** One tool can be installed, unconfigured and proven at the same time, so the catalog never merges
 these into one value:
@@ -31,13 +61,16 @@ these into one value:
 | `installation_status` | Are its package and programs present? |
 | `registration_status` | Is it in the reviewed catalog? |
 | `configuration_status` | Are the required settings present? |
-| `policy_status` | Does the active policy allow it? |
+| `policy_status` | Is it offered? With the rules in force, always |
+| `permission` | Does it run by itself, or does a person have to answer something? |
+| `dependency_status` | Package, program, configuration, service, input and proof, with one derived summary |
 | `readiness_status` | Could it run now? |
 | `operational_status` | Did the real tool pass a controlled run in this setup? |
 | `execution_status` | Is it running now? |
 
-`OPERATIONAL` needs a recorded controlled run. If the package, program, scanner code or Python changes afterwards, the
-status becomes `NOT_VERIFIED`.
+`OPERATIONAL` needs a recorded controlled run. If the package, program, scanner code, Python, the release of the operating system or the kernel
+series changes afterwards, the status becomes `NOT_VERIFIED`. A new kernel build within the series keeps the proof, and the page says that the system
+was updated since.
 
 **One event log, next to the audit history.** Each assessment keeps its own permanent history in `events`. The same
 transaction also writes to `event_log`, which holds sign-ins, health changes and tool tests too and gives every event one
@@ -65,6 +98,8 @@ Each part of the platform is checked every 15 seconds and is either required or 
 - A configured AI provider is "Not verified" until it has made a plan since the last start. If it failed for the most recent plan, or
   its settings are wrong, the overall status is degraded.
 - A tool that is ready but failed its last controlled test makes the status degraded. If no tool is ready, the status is failed.
+- Audit records are a required part. If they cannot be written or their chain is broken, the status is failed. A checkpoint file that cannot be
+  written makes it degraded.
 - A read-only dashboard does not check the parts that only assessments need, and says that assessments are not configured.
 
 ## Event stream
@@ -88,8 +123,9 @@ All paths start with `/api/v1/`. Errors have the form `{"error": "message"}`.
 | GET | `overview`, `health`, `agent`, `settings`, `session` | State of the platform |
 | GET | `tools`, `tools/{id}` | Catalog and one tool |
 | POST | `tools/refresh` | Check installation and configuration again |
-| POST | `tools/{id}/verify`, `tools/verify` | Run controlled tests |
-| GET, POST | `assessments` | List, or start one |
+| POST | `tools/{id}/verify`, `tools/verify` | Run controlled tests; `approve` and `consents` answer for this run |
+| POST | `assessments/preview` | What would run, what asks, who receives what. Contacts nobody |
+| GET, POST | `assessments` | List, or start one, with the answers to a preview |
 | GET | `assessments/{id}` | Steps, decisions and coverage |
 | POST | `assessments/{id}/cancel` | Ask it to stop |
 | POST | `assessments/{id}/reports` | Create a report |

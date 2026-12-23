@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from ..registry.dependency_manifest import BUILD_PACKAGE, PACKAGES, SUPPORTED_PYTHON, Package, group_closure, group_packages, source_builds
-from .environment import Interpreter, normalized, run
+from .environment import Interpreter, normalized, python_in, run
 
 
 @dataclass(frozen=True)
@@ -103,8 +103,14 @@ def resolve(python: Interpreter, requirements, *, timeout: float = 600) -> Resol
         return Resolution(True, {})
     allowed = ",".join(sorted(source_builds(python.series)))
     with tempfile.TemporaryDirectory(prefix="treatmind-resolve-") as folder:
-        report = Path(folder, "report.json")
-        done = run([python.path, "-m", "pip", "install", "--dry-run", "--ignore-installed", "--quiet", "--disable-pip-version-check", "--no-input",
+        report, program = Path(folder, "report.json"), python.path
+        if run([program, "-m", "pip", "--version"]).returncode:
+            # Debian and Kali leave pip out of the system's Python. A temporary environment has its own.
+            made = run([program, "-m", "venv", str(Path(folder, "pip"))], timeout=300)
+            if made.returncode:
+                raise RuntimeError("pip is not available: " + (made.stderr or made.stdout).strip()[-300:])
+            program = str(python_in(Path(folder, "pip")))
+        done = run([program, "-m", "pip", "install", "--dry-run", "--ignore-installed", "--quiet", "--disable-pip-version-check", "--no-input",
                     "--only-binary", ":all:", "--no-binary", allowed, "--report", str(report), *requirements], timeout=timeout)
         if done.returncode == 0:
             items = json.loads(report.read_text(encoding="utf-8"))["install"]
@@ -112,6 +118,8 @@ def resolve(python: Interpreter, requirements, *, timeout: float = 600) -> Resol
     text = done.stderr.strip()
     if is_network_error(text):
         raise ConnectionError("The package index could not be reached.")
+    if "ResolutionImpossible" not in text and "conflicting dependencies" not in text:
+        raise RuntimeError("pip could not check the versions: " + text[-600:])
     found = _CONFLICT.search(text)
     return Resolution(False, {}, (found[1] if found else text[-1500:]).strip())
 

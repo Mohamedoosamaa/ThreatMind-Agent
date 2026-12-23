@@ -127,3 +127,23 @@ def test_nothing_is_downgraded(monkeypatch):
 
 def test_network_errors_are_told_apart():
     assert c.is_network_error("ReadTimeoutError: Read timed out.") and not c.is_network_error("ERROR: No matching distribution found for sample")
+
+
+def test_a_python_without_pip_is_not_called_a_conflict(monkeypatch):
+    """Debian and Kali leave pip out of the system's Python."""
+    import subprocess
+    calls = []
+
+    def run(arguments, **_):
+        calls.append([str(item) for item in arguments])
+        if arguments[0] == "/usr/bin/python3" and "pip" in arguments:
+            return subprocess.CompletedProcess(arguments, 1, "", "/usr/bin/python3: No module named pip")
+        if "install" in arguments:
+            return subprocess.CompletedProcess(arguments, 1, "", "ERROR: something else")
+        return subprocess.CompletedProcess(arguments, 0, "", "")
+    monkeypatch.setattr(c, "run", run)
+    with pytest.raises(RuntimeError, match="could not check"):
+        c.resolve(Interpreter("/usr/bin/python3", (3, 14, 0)), ["requests"])
+    assert calls[1][1:3] == ["-m", "venv"] and calls[2][0] != "/usr/bin/python3"
+    plan = planner.make_plan(ROOT, ["web"], machine=machine(pythons=((3, 12),)), without_lock=True, environment=".venv-simulated")
+    assert plan.conflicts == [] and "could not be checked" in plan.blockers[0]

@@ -1,5 +1,8 @@
 # Phase 22: Security and Dependency Review
 
+> The review below describes the state at that time. Since then the dashboard no longer uses a default list of operations: every tool passes the operation
+> rules, approval, the audit log and a control. See [Platform architecture](PLATFORM_ARCHITECTURE.md) and [What each operation does](OPERATION_BEHAVIOR.md).
+
 ## Reviewed boundaries
 
 - Provider proposals can select only IDs emitted by the deterministic planner;

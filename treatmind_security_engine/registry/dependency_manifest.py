@@ -110,7 +110,7 @@ def source_builds(python: tuple[int, int]) -> dict[str, str]:
 
 PROGRAMS = MappingProxyType({item.name: item for item in (
     Program("nmap", ("nmap",), "Nmap"), Program("tshark", ("tshark",), "Wireshark, with TShark selected"), Program("suricata", ("suricata",)),
-    Program("lynis", ("lynis",)), Program("docker", ("docker.io",), "Docker Desktop"),
+    Program("lynis", ("lynis",)), Program("docker", ("docker.io", "docker-cli"), "Docker Desktop"),
     Program("chrome", ("chromium", "chromium-driver"), "Google Chrome", alternatives=("google-chrome", "chromium", "chromium-browser")),
     Program("vol", package="volatility3"), Program("pip-audit", package="pip-audit"), Program("checkov", package="checkov"),
 )})

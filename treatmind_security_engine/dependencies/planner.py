@@ -188,7 +188,11 @@ def make_plan(root: str | Path, groups, *, environment: str | None = None, pytho
             plan.own.append(_own_plan(plan, label, interpreter, without_lock, check_conflicts and not plan.blockers, fits))
     left_out = {step.name for group in plan.groups for step in group.steps if step.action == "left out"}
     if check_conflicts and lock is None and not plan.blockers and fits:
-        answer = resolve(interpreter, [item.requirement for item in fits if item.name not in left_out])
+        try:
+            answer = resolve(interpreter, [item.requirement for item in fits if item.name not in left_out])
+        except (ConnectionError, RuntimeError) as exc:
+            plan.blockers.append(f"The versions could not be checked. {exc}")
+            return plan
         if not answer.possible:
             plan.conflicts.append({"packages": [item.name for item in fits], "tools": sorted({tool for item in fits for tool in tools_using(item.name)}),
                                    "explanation": answer.message, "alternatives": ["choose fewer groups", "use Python 3.13, for which a lock file exists"],
@@ -223,7 +227,7 @@ def _own_plan(main: Plan, label: str, python: Interpreter, without_lock: bool, c
             versions = {item.name: read_lock(lock_path)[item.name].version, partner[0].name: read_lock(main.lock)[partner[0].name].version}
             try:
                 answer = fit_together(python, versions)
-            except ConnectionError as exc:
+            except (ConnectionError, RuntimeError) as exc:
                 plan.notes.append(f"Whether the conflict still exists was not checked. {exc}")
                 continue
             if answer.possible:

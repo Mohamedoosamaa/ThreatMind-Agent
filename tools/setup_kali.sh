@@ -31,7 +31,12 @@ echo "System: $system, $(python3 --version)"
 
 listed="$(cd "$root" && python3 tools/install_dependencies.py --missing-programs apt --groups "${groups[@]}")"
 packages=()
-while IFS= read -r name; do [[ -n "$name" ]] && packages+=("$name"); done <<<"$listed"
+while IFS= read -r name; do
+  [[ -n "$name" ]] || continue
+  # Names differ between systems: docker-cli is a package of its own on Kali and part of docker.io on Ubuntu.
+  if [[ "$name" == docker-cli ]] && ! apt-cache show "$name" >/dev/null 2>&1; then continue; fi
+  packages+=("$name")
+done <<<"$listed"
 python3 -c 'import ensurepip, venv' 2>/dev/null || packages+=(python3-venv)
 
 if ((${#packages[@]})); then

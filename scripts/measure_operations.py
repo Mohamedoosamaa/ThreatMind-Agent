@@ -96,13 +96,13 @@ def run_inside(folder: Path, tool: str, operation: str) -> None:
     environment = {key: value for key, value in os.environ.items() if "proxy" not in key.lower()} | SERVICES
     environment["HOME"] = str(folder / "home")
     (folder / "home").mkdir()
-    command = ["strace", "-f", "-qq", "-s", "64", "-e", "trace=connect,sendto,sendmsg,execve", "-o", str(folder / "calls"), sys.executable, "-c", _DRIVER,
+    command = ["strace", "-f", "-qq", "-s", "64", "-e", "trace=socket,connect,sendto,sendmsg,execve", "-o", str(folder / "calls"), sys.executable, "-c", _DRIVER,
                "--in-process", "--json", "--allow-external", "--tool", tool, "--approve", f"{tool}.{operation}",
                "--audit-database", str(folder / "audit.db")]
     for name in RECIPIENTS:
         command += ["--consent", name]
     with open(folder / "result", "w", encoding="utf-8") as output:
-        subprocess.run(command, cwd=ROOT, env=environment, stdin=subprocess.DEVNULL, stdout=output, stderr=subprocess.DEVNULL, timeout=600)
+        subprocess.run(command, cwd=ROOT, env=environment, stdin=subprocess.DEVNULL, stdout=output, stderr=subprocess.DEVNULL, timeout=900)
 
 
 def read_calls(text: str) -> dict[str, set[str]]:
@@ -116,6 +116,10 @@ def read_calls(text: str) -> dict[str, set[str]]:
             name = os.path.basename(started[1])
             if not HELPERS.match(name):
                 found["programs"].add(name)
+            continue
+        closed = re.search(r"socket\((AF_INET6?|AF_UNIX|AF_PACKET), .*\) = -1 (?:EPERM|EACCES)", line)
+        if closed:
+            found["refused"].add({"AF_UNIX": "local socket", "AF_PACKET": "raw socket"}.get(closed[1], "network socket"))
             continue
         address = re.search(r'sin6?_port=htons\((\d+)\).*?(?:inet_addr\("([^"]+)"\)|inet_pton\(AF_INET6, "([^"]+)")', line)
         if address:
@@ -136,7 +140,7 @@ def read_calls(text: str) -> dict[str, set[str]]:
 def measure(tool: str, operation: str) -> dict:
     with tempfile.TemporaryDirectory(prefix="treatmind-measure-") as name:
         folder = Path(name)
-        done = subprocess.run([sys.executable, __file__, "--inside", str(folder), tool, operation], capture_output=True, text=True, timeout=700)
+        done = subprocess.run([sys.executable, __file__, "--inside", str(folder), tool, operation], capture_output=True, text=True, timeout=1000)
         calls = folder / "calls"
         if done.returncode or not calls.exists():
             return {"tool": tool, "operation": operation, "outcome": "NOT MEASURED", "reason": (done.stderr.strip().splitlines() or ["no record"])[-1][:200],
@@ -179,7 +183,8 @@ def render(items: list[dict], limits: dict[str, str]) -> str:
              "[the tool status](TOOL_STATUS_REPORT.md) explains that.", ""]
     if not_measured:
         lines += ["Not measured: " + "; ".join(f"`{item['tool']}` ({item['reason'].rstrip('.')})" for item in not_measured) + ".", ""]
-    lines += ["Python itself and small system helpers are not listed as programs. \"Refused\" lists contacts that the tool tried and the limit stopped.", "",
+    lines += ["Python itself and small system helpers are not listed as programs. Some names belong to the start scripts of this machine's browser. \"Refused\" lists what a "
+              "program tried and the limit stopped; many programs try to reach local system services such as the name service cache.", "",
               "| Operation | Limit | Measured | Contacts | Names looked up | Programs started | Refused |", "|---|---|---|---|---|---|---|"]
     show = lambda values: ", ".join(f"`{item}`" if "." in item or item.islower() and " " not in item else item for item in values) or "none"
     for item in items:

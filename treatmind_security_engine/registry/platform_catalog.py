@@ -223,8 +223,8 @@ OPERATION_BEHAVIOR = MappingProxyType({
         "It reads the list of all processes, leaves an identity file in the home folder, unpacks a helper and tries the message bus and the "
         "USB service.",), check_acts=True),
     "lynis": OperationBehavior("arguments", "this_machine", (
-        "It inspects the whole machine and starts thousands of small programs with the rights of the current user. As administrator it writes "
-        "to system folders.",)),
+        "It inspects the whole machine and starts thousands of small programs with the rights of the current user. It can look up names at the "
+        "configured DNS servers. As administrator it writes to system folders.",)),
 })
 
 
