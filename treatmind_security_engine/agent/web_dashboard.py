@@ -13,7 +13,7 @@ import sqlite3
 import sys
 from datetime import datetime
 from http.cookies import CookieError, SimpleCookie
-from threading import BoundedSemaphore, RLock, current_thread, main_thread
+from threading import BoundedSemaphore, RLock, Thread, current_thread, main_thread
 import time
 from typing import Any
 from urllib.parse import parse_qs, quote, unquote, urlencode, urlsplit
@@ -1327,7 +1327,9 @@ def main(argv: list[str] | None = None) -> int:
             repository.close()
         return 2
     def stop(_signal, _frame):
-        raise KeyboardInterrupt
+        # An exception here could interrupt the server while it starts a connection thread. ``shutdown``
+        # ends the loop between two requests; it must run in another thread because it waits for the loop.
+        Thread(target=server.shutdown, daemon=True).start()
 
     # A service manager stops the process with SIGTERM; handle it like Ctrl+C so streams and tools end cleanly.
     previous_handler = signal.signal(signal.SIGTERM, stop) if current_thread() is main_thread() else None
