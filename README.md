@@ -8,11 +8,12 @@ You need Python 3.10 to 3.13; 3.13 is recommended, because lock files with exact
 into a virtual environment inside this folder.
 
 ```bash
-python tools/install_dependencies.py --dry-run --groups all   # show the plan, change nothing
-python tools/install_dependencies.py --groups all             # show the plan, ask, install
+python3 tools/install_dependencies.py --dry-run --groups all   # show the plan, change nothing
+python3 tools/install_dependencies.py --groups all             # show the plan, ask, install
 ```
 
-On Kali, `tools/setup_kali.sh` also shows the exact `apt-get` command for missing programs and asks before it runs it. On Windows,
+On Kali, `tools/setup_kali.sh` also shows the exact `apt-get` command for missing programs and asks before it runs it. Kali now ships Python 3.14, which
+has no lock file yet. Without an installed Python 3.13, use `tools/setup_kali.sh --python 3.14 --without-lock`. On Windows,
 `powershell -File tools\setup_windows.ps1` lists missing programs and installs none of them.
 
 Start the dashboard on Linux or macOS:

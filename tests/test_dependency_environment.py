@@ -48,3 +48,14 @@ def test_checkov_is_found_in_its_own_environment(tmp_path, monkeypatch):
     monkeypatch.setattr(availability.shutil, "which", lambda name: None)
     assert availability.locate_program("checkov") == str(own / "checkov")
     assert availability.locate_program("nmap") is None
+
+
+def test_a_windows_start_file_uses_the_python_beside_it(tmp_path):
+    """checkov.cmd takes the first Python on PATH, where Checkov is not installed."""
+    from treatmind_security_engine.scanners.blue_team.base import start_command
+    command = tmp_path / "checkov.cmd"
+    command.write_text("@echo off")
+    assert start_command(str(command)) == [str(command)] and start_command("/usr/bin/nmap") == ["/usr/bin/nmap"]
+    for name in ("checkov", "python.exe"):
+        (tmp_path / name).write_text("")
+    assert start_command(str(command)) == [str(tmp_path / "python.exe"), str(tmp_path / "checkov")]

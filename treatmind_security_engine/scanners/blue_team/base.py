@@ -43,6 +43,15 @@ def find_program(name: str) -> str | None:
     return locate_program(name)
 
 
+def start_command(program: str) -> list[str]:
+    """How to start a program. A ``.cmd`` file made by pip uses any Python on PATH, not the one of its own environment."""
+    if program.lower().endswith(".cmd"):
+        script, python = Path(program).with_suffix(""), Path(program).with_name("python.exe")
+        if script.is_file() and python.is_file():
+            return [str(python), str(script)]
+    return [program]
+
+
 class AdapterError(RuntimeError):
     """A safe, already-redacted reason why a defensive tool could not finish."""
 
@@ -128,7 +137,7 @@ class DefensiveScanner(BaseScanner):
         if program is None:
             raise AdapterError(f"The '{arguments[0]}' executable was not found on PATH.")
         try:
-            result = subprocess.run([program, *arguments[1:]], capture_output=True, text=True, errors="replace",
+            result = subprocess.run([*start_command(program), *arguments[1:]], capture_output=True, text=True, errors="replace",
                                     timeout=timeout, cwd=cwd, stdin=subprocess.DEVNULL, check=False)
         except subprocess.TimeoutExpired:
             raise AdapterError(f"{arguments[0]} exceeded its {timeout:g}-second limit.") from None
