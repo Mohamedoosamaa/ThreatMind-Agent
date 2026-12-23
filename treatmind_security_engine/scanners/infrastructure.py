@@ -75,8 +75,9 @@ class ImpacketScanner(InfrastructureScanner):
     def parse_results(self,raw):return dict(raw)
     def generate_findings(self,parsed):
         out=[]
-        if parsed.get("dialect")=="SMB1":out.append(self._finding("Legacy SMB dialect negotiated","The server negotiated SMB1, which lacks protections available in modern SMB dialects.",{"dialect":"SMB1"},Severity.HIGH,"configuration_warning"))
-        if parsed.get("signing_required") is False:out.append(self._finding("SMB signing not required","SMB signing was not required by the server negotiation.",{"signing_required":False},Severity.MEDIUM,"configuration_warning"))
+        endpoint={"host":parsed["host"],"port":parsed["port"]}
+        if parsed.get("dialect")=="SMB1":out.append(self._finding("Legacy SMB dialect negotiated","The server negotiated SMB1, which lacks protections available in modern SMB dialects.",{**endpoint,"dialect":"SMB1"},Severity.HIGH,"configuration_warning"))
+        if parsed.get("signing_required") is False:out.append(self._finding("SMB signing not required","SMB signing was not required by the server negotiation.",{**endpoint,"signing_required":False},Severity.MEDIUM,"configuration_warning"))
         return out
     def cleanup(self):
         if self.connection:
