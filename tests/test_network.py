@@ -382,6 +382,8 @@ def test_other_network_scanners_run_when_netifaces_is_missing(monkeypatch):
     find_spec = importlib.util.find_spec
     monkeypatch.setattr("treatmind_security_engine.scanners.network.importlib.util.find_spec",
                         lambda name: None if name == "netifaces" else find_spec(name))
+    # Where Nmap is installed, this would otherwise start a real scan of the range.
+    monkeypatch.setattr(NmapScanner, "check_dependencies", lambda self: (False, "Nmap disabled for this unit test."))
     target = NetworkTarget("192.0.2.0/24", "network", ["192.0.0.0/16"])
     outcome = SecurityOrchestrator(register_network_plugins(PluginManager())).assess(target)
     by_tool = {execution.tool: execution for execution in outcome.executions}

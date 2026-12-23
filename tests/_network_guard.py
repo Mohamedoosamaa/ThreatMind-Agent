@@ -3,7 +3,8 @@
 The guard is installed by ``tests/conftest.py`` before any test module is
 imported, so it needs no external pytest plugin. It patches the Python socket
 layer (``socket.socket`` methods and the name-resolution helpers). Forked child
-processes inherit it.
+processes inherit it. Programs that open their own sockets are outside its reach, so
+starting Nmap with a target other than loopback is refused as well.
 
 Every refused attempt is recorded as well as raised. Scanners often catch broad
 exceptions and turn them into a FAILED execution, which would hide the refusal.
@@ -13,7 +14,11 @@ refused attempt, even when the code under test swallowed the exception.
 from __future__ import annotations
 
 import ipaddress
+import os
+import re
+import shlex
 import socket
+import subprocess
 import threading
 
 _ALLOWED_HOSTNAMES = frozenset({"localhost", "localhost.localdomain", "ip6-localhost", "ip6-loopback"})
@@ -86,6 +91,25 @@ def _check_address(kind: str, family, address) -> None:
     _refuse(kind, address)
 
 
+_HOSTNAME = re.compile(r"[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}")
+
+
+def _check_command(arguments) -> None:
+    """Refuse an Nmap command line that names a target outside loopback."""
+    if isinstance(arguments, (str, bytes, os.PathLike)):
+        arguments = shlex.split(os.fsdecode(arguments))
+    words = [os.fsdecode(item) for item in arguments]
+    if not words or os.path.basename(words[0]).casefold() not in {"nmap", "nmap.exe"}:
+        return
+    for word in words[1:]:
+        try:
+            local = ipaddress.ip_network(word, strict=False).is_loopback
+        except ValueError:
+            local = not _HOSTNAME.fullmatch(word) or _host_is_local(word)
+        if not local:
+            _refuse("nmap", word)
+
+
 def install() -> None:
     """Install the guard once per interpreter. Idempotent."""
     global _installed
@@ -156,6 +180,18 @@ def install() -> None:
     socket.gethostbyname = gethostbyname
     socket.gethostbyname_ex = gethostbyname_ex
     socket.gethostbyaddr = gethostbyaddr
+
+    original_popen = _originals["popen"] = subprocess.Popen.__init__
+
+    def popen(self, args, *positional, **options):
+        try:
+            _check_command(args)
+        except ExternalNetworkBlocked:
+            self.returncode = 1  # keeps Popen.__del__ quiet about a process that never started
+            raise
+        original_popen(self, args, *positional, **options)
+
+    subprocess.Popen.__init__ = popen
     _installed = True
 
 

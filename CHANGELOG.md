@@ -25,6 +25,12 @@ Details: `docs/AUDIT_AND_ROADMAP.md`, `docs/PLATFORM_ARCHITECTURE.md`, `docs/TOO
 ### Fixed
 
 - Dashboard requests without a query string were rejected on Python 3.10.
+- **Scope:** the Selenium check could reach hosts outside the authorized scope when the system had a proxy configured, and the
+  Playwright check followed a redirect to such a host before it stopped. Both browsers now connect directly and cannot
+  reach any host outside the scope. A target that is reachable only through a proxy no longer works with these two checks.
+- The Selenium check no longer looks for driver downloads or sends usage statistics.
+- The test suite could start a real Nmap scan of a documentation address range when Nmap was installed. The network guard now
+  refuses this.
 - The LDAP check without credentials always reported a failure.
 - angr and unicorn deadlines, Frida process lookup, PyShark packet loss, a WAFW00F result without a match, and PCAPNG files
   in dpkt.

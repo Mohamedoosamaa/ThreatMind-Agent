@@ -37,6 +37,19 @@ def url_in_scope(target, url):
     return False
 
 
+def browser_scope_arguments(target):
+    """Chromium options that make every host outside the authorized scope unreachable.
+
+    Names and addresses outside the scope do not resolve, which also covers redirects and
+    subresources. A proxy would resolve names itself and so bypass that rule; the browser
+    therefore always connects directly, even when the system has a proxy configured.
+    """
+    allowed = sorted({host for entry in target.authorized_scope
+                      if (host := urlparse(entry if "://" in entry else "https://" + entry).hostname)})
+    rules = "MAP * ~NOTFOUND" + "".join(f", EXCLUDE {host}" for host in allowed)
+    return [f"--host-resolver-rules={rules}", "--no-proxy-server", "--disable-background-networking"]
+
+
 def redact_headers(headers):
     result = {}
     for key, value in headers.items():
@@ -270,13 +283,12 @@ class SeleniumScanner(WebScanner):
             self.validate_target(self.target)
             from selenium import webdriver
             from selenium.webdriver.chrome.options import Options
+            from selenium.webdriver.chrome.service import Service
             opts=Options(); opts.add_argument("--headless=new"); opts.add_argument("--disable-dev-shm-usage"); opts.add_argument("--no-sandbox")
-            # Block DNS for every host except explicitly authorized hosts. This prevents a
-            # browser redirect or subresource from causing an out-of-scope network request.
-            allowed=sorted({urlparse(x if "://" in x else "https://"+x).hostname for x in self.target.authorized_scope if urlparse(x if "://" in x else "https://"+x).hostname})
-            rules="MAP * ~NOTFOUND"+"".join(f", EXCLUDE {host}" for host in allowed)
-            opts.add_argument(f"--host-resolver-rules={rules}")
-            self.driver=webdriver.Chrome(options=opts); self.driver.set_page_load_timeout(self.timeout); self.driver.get(self.target.identifier)
+            for argument in browser_scope_arguments(self.target): opts.add_argument(argument)
+            # A named driver keeps Selenium Manager from looking for downloads and sending usage statistics.
+            service=Service(executable_path=shutil.which("chromedriver"))
+            self.driver=webdriver.Chrome(options=opts,service=service); self.driver.set_page_load_timeout(self.timeout); self.driver.get(self.target.identifier)
             final=self.driver.current_url
             if not self.target.scope_matches(final): return ToolExecution(self.name,ExecutionStatus.FAILED,"Browser navigation left authorized host scope; page inspection stopped.",duration_seconds=round(time.perf_counter()-start,4))
             data={"url":final,"title":self.driver.title,"forms":self.driver.execute_script("return Array.from(document.forms).map(f=>({method:f.method,action:f.action,inputs:Array.from(f.elements).map(e=>({type:e.type,name:e.name}))}))"),"cookies":[{"name":c.get("name"),"secure":c.get("secure",False),"httponly":c.get("httpOnly",False),"samesite":c.get("sameSite")} for c in self.driver.get_cookies()],"scripts":self.driver.execute_script("return document.scripts.length"),"javascript_enabled":True}
@@ -307,7 +319,7 @@ class PlaywrightScanner(WebScanner):
             from playwright.sync_api import sync_playwright
             requests_seen=[]; responses=[]; console=[]; page_errors=[]
             with sync_playwright() as p:
-                browser=p.chromium.launch(headless=True); page=browser.new_page()
+                browser=p.chromium.launch(headless=True,args=browser_scope_arguments(self.target)); page=browser.new_page()
                 page.route("**/*", lambda route: route.continue_() if url_in_scope(self.target, route.request.url) else route.abort())
                 page.on("request",lambda r: requests_seen.append({"url":r.url,"method":r.method}) if len(requests_seen)<200 else None)
                 page.on("response",lambda r: responses.append({"url":r.url,"status":r.status}) if len(responses)<200 else None)

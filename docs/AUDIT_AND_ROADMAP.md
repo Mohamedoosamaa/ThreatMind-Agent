@@ -4,9 +4,10 @@ State of each component at the start of this work (`main`), what changed, and ho
 
 | Component | At the start | Problems | Change | Checked by |
 |---|---|---|---|---|
+| Test isolation | Python sockets were guarded | Nmap could still be started against an outside address | The guard refuses that too | `test_network_guard.py` |
 | Continuous integration | Failing | Four tests failed on Python 3.10: its URL parser rejects an empty query | Handle the empty query before parsing | Full suite on 3.10 to 3.13 |
 | Assessment engine | Working | A file that a tool does not support failed the whole assessment | Record the step as skipped | Runtime tests, live run |
-| Scope and policy | Working | None found | Unchanged; decisions are now visible as events | Existing policy tests, API tests |
+| Scope and policy | Working, with two gaps | The two browser checks could contact hosts outside the scope: Selenium through a system proxy, Playwright through a redirect | Both gaps closed; policy decisions are now visible as events | Real-browser tests in `test_web.py`, existing policy tests |
 | Red Team tools | 39 scanners, shared ones included | Only mocked for several. Defects in 6 (angr and unicorn deadline, Frida, PyShark, WAFW00F, dpkt) and in the LDAP check | Fixed; controlled test for each | `treatmind-verify` |
 | Blue Team tools | Category existed, no tools | No integrations | 23 tools added | `treatmind-verify`, `test_blue_team.py` |
 | Tool registry | 11 tools | 28 scanners were invisible to the dashboard | Platform catalog with all 62 | `test_platform_catalog.py` |
