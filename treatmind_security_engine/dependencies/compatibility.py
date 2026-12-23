@@ -6,8 +6,8 @@ import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 
-from ..registry.dependency_manifest import BUILD_PACKAGE, PACKAGES, SOURCE_BUILDS, SUPPORTED_PYTHON, Package, group_closure, group_packages
-from .environment import normalized, run
+from ..registry.dependency_manifest import BUILD_PACKAGE, PACKAGES, SUPPORTED_PYTHON, Package, group_closure, group_packages, source_builds
+from .environment import Interpreter, normalized, run
 
 
 @dataclass(frozen=True)
@@ -73,9 +73,9 @@ def locked_for(lock: dict[str, Locked], groups) -> tuple[Locked, ...]:
     return tuple(item for item in lock.values() if item.groups & names)
 
 
-def source_build(name: str) -> str:
-    """"" | python | compiler | not allowed."""
-    return SOURCE_BUILDS.get(normalized(name), "")
+def source_build(name: str, python: tuple[int, int]) -> str:
+    """What building this package needs: "" (offered ready-made) | python | compiler."""
+    return source_builds(python).get(normalized(name), "")
 
 
 # --------------------------------------------------------------------------- resolving
@@ -95,16 +95,16 @@ def is_network_error(text: str) -> bool:
     return _NETWORK.search(text) is not None
 
 
-def resolve(python: str, requirements, *, timeout: float = 600) -> Resolution:
+def resolve(python: Interpreter, requirements, *, timeout: float = 600) -> Resolution:
     """Ask pip for versions that fit together, without installing. Nothing is built except the metadata of allowed packages."""
     import json
     requirements = [str(item) for item in requirements]
     if not requirements:
         return Resolution(True, {})
-    allowed = ",".join(sorted(SOURCE_BUILDS))
+    allowed = ",".join(sorted(source_builds(python.series)))
     with tempfile.TemporaryDirectory(prefix="treatmind-resolve-") as folder:
         report = Path(folder, "report.json")
-        done = run([python, "-m", "pip", "install", "--dry-run", "--ignore-installed", "--quiet", "--disable-pip-version-check", "--no-input",
+        done = run([python.path, "-m", "pip", "install", "--dry-run", "--ignore-installed", "--quiet", "--disable-pip-version-check", "--no-input",
                     "--only-binary", ":all:", "--no-binary", allowed, "--report", str(report), *requirements], timeout=timeout)
         if done.returncode == 0:
             items = json.loads(report.read_text(encoding="utf-8"))["install"]
@@ -116,7 +116,7 @@ def resolve(python: str, requirements, *, timeout: float = 600) -> Resolution:
     return Resolution(False, {}, (found[1] if found else text[-1500:]).strip())
 
 
-def fit_together(python: str, versions: dict[str, str]) -> Resolution:
+def fit_together(python: Interpreter, versions: dict[str, str]) -> Resolution:
     """Whether exactly these versions can share an environment. Without exact versions pip would silently pick years-old ones."""
     return resolve(python, [f"{name}=={version}" for name, version in versions.items()], timeout=120)
 
@@ -138,7 +138,7 @@ def write_lock(root: Path, system: str, python: tuple[int, int], environment: st
             done = run(["uv", "pip", "compile", "--quiet", "--no-header", "--no-annotate", "--python-version", f"{python[0]}.{python[1]}",
                         "--python-platform", target, "--only-binary", ":all:",
                         # Every other package must be offered ready-made, or this fails and a person has to look at it.
-                        *(part for name in SOURCE_BUILDS for part in ("--no-binary", name)), *options, str(source)], timeout=900)
+                        *(part for name in source_builds(python) for part in ("--no-binary", name)), *options, str(source)], timeout=900)
             if done.returncode:
                 raise RuntimeError(done.stderr.strip()[-2000:])
             return done.stdout

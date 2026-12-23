@@ -82,7 +82,9 @@ def choose_python(machine: Machine, wanted: str | None) -> tuple[Interpreter | N
     if found is not None:
         return found, ""
     low, high = (".".join(map(str, item)) for item in SUPPORTED_PYTHON)
-    return None, f"No Python from {low} to {high} that can create environments was found. Name another version with --python; it is not tested."
+    other = next((".".join(map(str, item.series)) for item in usable), None)
+    return None, f"No Python from {low} to {high} that can create environments was found." + (
+        f" Python {other} is present, but not tested. To use it anyway, add: --python {other} --without-lock" if other else " Install one with its venv package.")
 
 
 def choose_environment(root: Path, wanted: str | None, python: Interpreter, lock: dict | None) -> tuple[Environment, str, str]:
@@ -119,14 +121,15 @@ def choose_environment(root: Path, wanted: str | None, python: Interpreter, lock
     return found, "", f"{path.name} is not used, because {reason}. Name another folder with --environment."
 
 
-def _step(name: str, version: str, entry: str, environment: Environment, machine: Machine) -> Step:
+def _step(name: str, version: str, entry: str, environment: Environment, machine: Machine, python: tuple[int, int]) -> Step:
     present = environment.packages.get(normalized(name))
     if present == version:
         return Step(name, version, "present")
-    if source_build(name) == "compiler" and machine.compiler is None:
+    build = source_build(name, python)
+    if build == "compiler" and machine.compiler is None:
         return Step(name, version, "left out", "It needs a C compiler.")
     if present is None:
-        return Step(name, version, "install", {"python": "Built from source, plain Python.", "compiler": "Built from source with the C compiler."}.get(source_build(name), ""), entry)
+        return Step(name, version, "install", {"python": "Built from source, plain Python.", "compiler": "Built from source with the C compiler."}.get(build, ""), entry)
     if version_key(present) > version_key(version):
         return Step(name, present, "left out", f"Version {present} is installed and newer than {version}. Nothing is downgraded.")
     return Step(name, version, "update", f"Now {present}.", entry)
@@ -171,19 +174,21 @@ def make_plan(root: str | Path, groups, *, environment: str | None = None, pytho
                     fine = version_key(present) >= version_key(version)
                     item.steps.append(Step(name, present if fine else version, "present" if fine else "update", "" if fine else f"Now {present}.", entry))
                 else:
-                    item.steps.append(_step(name, version, entry, place, machine))
+                    item.steps.append(_step(name, version, entry, place, machine, interpreter.series))
         item.steps += [Step(entry.name, f">={entry.minimum}", "left out", f"Not offered for Python {interpreter.series[0]}.{interpreter.series[1]}. {entry.reason}")
                        for entry in excluded if entry.name in group.packages]
         plan.groups.append(item)
     for name in dict.fromkeys(program for group in chosen for program in group.programs):
         program = PROGRAMS[name]
-        if not program.package and not machine.programs.get(name):
+        offered = program.windows if machine.system == "Windows" else program.apt
+        if not program.package and offered and not machine.programs.get(name):
             plan.programs.append({"program": name, "tools": list(tools_of_program(name)), "apt": list(program.apt), "windows": program.windows})
     for label in dict.fromkeys(PACKAGES[PROGRAMS[program].package].environment for group in chosen for program in group.programs if PROGRAMS[program].package):
         if label != "main":
             plan.own.append(_own_plan(plan, label, interpreter, without_lock, check_conflicts and not plan.blockers, fits))
+    left_out = {step.name for group in plan.groups for step in group.steps if step.action == "left out"}
     if check_conflicts and lock is None and not plan.blockers and fits:
-        answer = resolve(interpreter.path, [item.requirement for item in fits])
+        answer = resolve(interpreter, [item.requirement for item in fits if item.name not in left_out])
         if not answer.possible:
             plan.conflicts.append({"packages": [item.name for item in fits], "tools": sorted({tool for item in fits for tool in tools_using(item.name)}),
                                    "explanation": answer.message, "alternatives": ["choose fewer groups", "use Python 3.13, for which a lock file exists"],
@@ -208,7 +213,7 @@ def _own_plan(main: Plan, label: str, python: Interpreter, without_lock: bool, c
     group = GroupPlan(label, ", ".join(item.reason for item in packages))
     for item in ([(entry.name, entry.version, entry.text) for entry in read_lock(lock_path).values()] if lock_path else
                  [(entry.name, f">={entry.minimum}", entry.requirement) for entry in packages]):
-        group.steps.append(_step(*item, place, main.machine))
+        group.steps.append(_step(*item, place, main.machine, python.series))
     plan.groups.append(group)
     if check:
         for item in packages:
@@ -217,7 +222,7 @@ def _own_plan(main: Plan, label: str, python: Interpreter, without_lock: bool, c
                 continue
             versions = {item.name: read_lock(lock_path)[item.name].version, partner[0].name: read_lock(main.lock)[partner[0].name].version}
             try:
-                answer = fit_together(python.path, versions)
+                answer = fit_together(python, versions)
             except ConnectionError as exc:
                 plan.notes.append(f"Whether the conflict still exists was not checked. {exc}")
                 continue

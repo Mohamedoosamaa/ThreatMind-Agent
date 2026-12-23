@@ -30,6 +30,7 @@ from urllib.parse import urlsplit
 
 from ..core import name_resolution
 from ..core.result import ExecutionStatus, ToolExecution
+from ..registry.dependency_manifest import PROGRAMS
 from ..registry.platform_catalog import build_platform_tool_registry, tool_profile
 from ..targets import (APITarget, ArtifactTarget, AuthenticationTarget, BinaryTarget, CaptureTarget, CertificateTarget,
                        ConfigTarget, DirectoryTarget, DockerTarget, DomainTarget, HostTarget, InterfaceTarget,
@@ -410,19 +411,45 @@ def tool_version(tool_id: str) -> str | None:
 
 
 _VERSION_ARGUMENTS = {"nmap": ("--version",), "tshark": ("--version",), "suricata": ("-V",), "lynis": ("show", "version"),
-                      "checkov": ("--version",), "docker": ("--version",), "pip-audit": ("--version",)}
+                      "docker": ("--version",)}
+_START_LIMITED = ("import importlib.util as u,os,sys;s=u.spec_from_file_location('kernel_limit',sys.argv[1]);m=u.module_from_spec(s);"
+                  "s.loader.exec_module(m);m.apply();os.execv(sys.argv[2],sys.argv[2:])")
 _VERSION_NUMBER = re.compile(r"\d+(?:\.\d+)+")
 
 
 @lru_cache(maxsize=64)
 def _program_version(path: str, name: str, modified: int) -> str | None:
-    """Ask a reviewed program for its version. Cached until the file changes."""
+    """Ask a reviewed program for its version, without network where the kernel can refuse it. Cached until the file changes."""
+    from ..core import kernel_limit
+    command = [path, *_VERSION_ARGUMENTS[name]]
+    if kernel_limit.status()[0]:
+        command = [sys.executable, "-I", "-c", _START_LIMITED, kernel_limit.__file__, *command]
     try:
-        completed = subprocess.run([path, *_VERSION_ARGUMENTS[name]], capture_output=True, text=True, timeout=20, stdin=subprocess.DEVNULL)
+        completed = subprocess.run(command, capture_output=True, text=True, timeout=20, stdin=subprocess.DEVNULL)
     except (OSError, subprocess.SubprocessError):
         return None
     found = _VERSION_NUMBER.search(completed.stdout + completed.stderr)
     return found.group() if found else None
+
+
+def _program_environment(path: str) -> Path | None:
+    """The virtual environment of a Python program, read from its first line."""
+    try:
+        with open(path, "rb") as stream:
+            first = stream.readline(400)
+        interpreter = Path(first[2:].decode("utf-8").strip().split(" ")[0]) if first.startswith(b"#!") else Path(path)
+    except (OSError, UnicodeDecodeError):
+        return None
+    folder = interpreter.parent.parent
+    return folder if (folder / "pyvenv.cfg").is_file() else None
+
+
+def _packaged_version(path: str, package: str) -> str | None:
+    """The version of a program that comes from a Python package, read from files. ``checkov --version`` would contact pypi.org."""
+    folder = _program_environment(path)
+    places = [str(item) for item in (*folder.glob("lib/python*/site-packages"), folder / "Lib" / "site-packages")] if folder else sys.path
+    found = next(iter(importlib.metadata.distributions(name=package, path=places)), None)
+    return found.version if found else None
 
 
 def program_versions(tool_id: str) -> dict[str, str]:
@@ -431,8 +458,11 @@ def program_versions(tool_id: str) -> dict[str, str]:
     profile = tool_profile(tool_id)
     versions = {}
     for name in (profile.executables if profile else ()):
-        found = find_program(name) if name in _VERSION_ARGUMENTS else None
-        version = _program_version(found, name, os.stat(found).st_mtime_ns) if found else None
+        found, package = find_program(name), PROGRAMS[name].package if name in PROGRAMS else ""
+        if not found:
+            continue
+        version = _packaged_version(found, package) if package else (
+            _program_version(found, name, os.stat(found).st_mtime_ns) if name in _VERSION_ARGUMENTS else None)
         if version:
             versions[name] = version
     return versions
@@ -488,13 +518,10 @@ def program_python(tool_id: str) -> str | None:
         found = find_program(name)
         if not found:
             continue
-        try:
-            with open(found, "rb") as stream:
-                first = stream.readline(400)
-            interpreter = Path(first[2:].decode("utf-8").strip().split(" ")[0]) if first.startswith(b"#!") else Path(found)
-            text = (interpreter.parent.parent / "pyvenv.cfg").read_text(encoding="utf-8")
-        except (OSError, UnicodeDecodeError):
+        folder = _program_environment(found)
+        if folder is None:
             continue
+        text = (folder / "pyvenv.cfg").read_text(encoding="utf-8")
         version = re.search(r"(?m)^version(?:_info)?\s*=\s*(\d+\.\d+(?:\.\d+)?)", text)
         if version:
             return version.group(1)

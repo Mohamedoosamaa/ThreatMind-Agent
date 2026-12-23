@@ -8,16 +8,16 @@ import glob
 import json
 import os
 import platform
-import shutil
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from ..registry.availability import ToolAvailabilityInspector, locate_program
+from ..registry.availability import ToolAvailabilityInspector
 from ..registry.dependency_manifest import PACKAGES, PROGRAMS, SETTINGS, TOOLS, package_of, tool_needs
 from ..registry.platform_catalog import build_platform_tool_registry, platform_probes, tool_profile
 from .compatibility import marker_applies, python_is_tested
+from .environment import find_chrome
 from .installer import read_state
 from .verification import read_proofs
 
@@ -32,10 +32,7 @@ def _is_set(name: str) -> bool:
 def service_state(service: str) -> tuple[bool, str]:
     """Whether a running part or browser is there. Files and settings are looked at; nothing is started or contacted."""
     if service == "chrome":
-        browser = next(filter(None, map(shutil.which, ("google-chrome", "chromium", "chromium-browser", "chrome", "msedge"))), None)
-        if browser is None and os.name == "nt":
-            browser = next((path for root in ("ProgramFiles", "ProgramFiles(x86)", "LocalAppData") if os.path.isfile(
-                path := os.path.join(os.environ.get(root, ""), "Google", "Chrome", "Application", "chrome.exe"))), None)
+        browser = find_chrome()
         return bool(browser), f"Browser: {browser}" if browser else "No Chrome or Chromium was found."
     if service == "browser":
         folder = os.environ.get("PLAYWRIGHT_BROWSERS_PATH") or {

@@ -98,8 +98,17 @@ def find_compiler() -> str | None:
     return found
 
 
+def find_chrome() -> str | None:
+    """Chrome or Chromium. On Windows its folder is not on PATH."""
+    found = next(filter(None, map(shutil.which, (*PROGRAMS["chrome"].alternatives, "chrome", "msedge"))), None)
+    if found is None and os.name == "nt":
+        places = (os.path.join(os.environ.get(root, ""), "Google", "Chrome", "Application", "chrome.exe") for root in ("ProgramFiles", "ProgramFiles(x86)", "LocalAppData"))
+        found = next(filter(os.path.isfile, places), None)
+    return found
+
+
 def find_programs() -> dict[str, str | None]:
-    return {name: next(filter(None, map(locate_program, (name, *item.alternatives))), None) for name, item in PROGRAMS.items()}
+    return {name: find_chrome() if name == "chrome" else locate_program(name) for name in PROGRAMS}
 
 
 def release_name() -> str:

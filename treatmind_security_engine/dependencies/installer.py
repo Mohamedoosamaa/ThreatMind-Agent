@@ -10,7 +10,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable
 
-from ..registry.dependency_manifest import GROUPS, PACKAGES, SOURCE_BUILDS
+from ..registry.dependency_manifest import GROUPS, PACKAGES, source_builds
 from .compatibility import is_network_error
 from .environment import MARKER, installed_packages, normalized, python_in, run
 from .planner import GroupPlan, Plan
@@ -83,7 +83,7 @@ def install_group(plan: Plan, group: GroupPlan, sleep: Callable[[float], None] =
 
             def attempt(steps, target: Path) -> tuple[bool, str]:
                 source.write_text("\n".join(item.entry.rstrip("\n") for item in steps) + "\n", encoding="utf-8")
-                options = ["install", "--only-binary", ":all:", "--no-binary", ",".join(sorted(SOURCE_BUILDS)), "-r", str(source)]
+                options = ["install", "--only-binary", ":all:", "--no-binary", ",".join(sorted(source_builds(plan.python.series))), "-r", str(source)]
                 if plan.lock:
                     # Exactly the locked files. Source packages are built with the locked setuptools, not with a new download.
                     options[1:1] = ["--require-hashes", "--no-deps", "--no-build-isolation"]

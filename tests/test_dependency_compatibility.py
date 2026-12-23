@@ -32,7 +32,9 @@ def test_lock_files_are_complete_and_satisfy_the_manifest(target):
 
 
 def test_only_named_packages_may_be_built_from_source():
-    assert c.source_build("netifaces") == "compiler" and c.source_build("python_nmap") == "python" and c.source_build("requests") == ""
+    python = (3, 13)
+    assert c.source_build("netifaces", python) == "compiler" and c.source_build("python_nmap", python) == "python" and c.source_build("requests", python) == ""
+    assert c.source_build("yara-python", python) == "" and c.source_build("yara-python", (3, 14)) == "compiler"  # ready-made up to 3.13
 
 
 def test_a_lock_file_counts_only_for_its_own_system():
@@ -55,7 +57,7 @@ def test_the_baseline_is_preferred_and_untested_versions_need_a_wish():
     chosen, _ = planner.choose_python(machine(pythons=((3, 14), (3, 11))), None)
     assert chosen.series == (3, 11)
     chosen, problem = planner.choose_python(machine(pythons=((3, 14),)), None)
-    assert chosen is None and "not tested" in problem
+    assert chosen is None and "not tested" in problem and "--python 3.14 --without-lock" in problem
     assert planner.choose_python(machine(pythons=((3, 14),)), "3.14")[0].series == (3, 14)
     plan = planner.make_plan(ROOT, ["binary"], machine=machine(pythons=((3, 14),)), python="3.14", without_lock=True, check_conflicts=False,
                              environment=".venv-simulated")

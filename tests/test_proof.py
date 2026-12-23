@@ -61,3 +61,34 @@ def test_a_controlled_run_that_asks_is_left_out_and_says_how_to_allow_it(tmp_pat
     assert result.outcome == "VERIFIED", result.reason
     with AuditLog(tmp_path / "audit.db") as log:
         assert [item["kind"] for item in log.records()] == ["decision", "start", "end"]
+
+
+def test_reading_a_version_contacts_nobody(tmp_path, monkeypatch):
+    """``checkov --version`` asks pypi.org for updates. TreatMind reads the version from files and never starts it for that."""
+    from treatmind_security_engine.scanners.blue_team import base
+    packages = tmp_path / "lib" / "python3.12" / "site-packages" / "checkov-3.4.15.dist-info"
+    packages.mkdir(parents=True)
+    (packages / "METADATA").write_text("Metadata-Version: 2.1\nName: checkov\nVersion: 3.4.15\n")
+    (tmp_path / "pyvenv.cfg").write_text("version = 3.12.3\n")
+    (tmp_path / "bin").mkdir()
+    program = tmp_path / "bin" / "checkov"
+    program.write_text(f"#!{tmp_path / 'bin' / 'python'}\n")
+    monkeypatch.setattr(base, "find_program", lambda name: str(program))
+    monkeypatch.setattr(runner.subprocess, "run", lambda *_, **__: pytest.fail("a program was started"))
+    assert runner.program_versions("checkov") == {"checkov": "3.4.15"}
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="uses the kernel limit")
+def test_version_queries_of_other_programs_run_without_network(tmp_path):
+    import socket
+    with socket.socket() as listener:
+        listener.bind(("127.0.0.1", 0))
+        listener.listen()
+        program = tmp_path / "nmap"
+        program.write_text(f"#!{sys.executable}\nimport socket\ntry: socket.create_connection(('127.0.0.1', {listener.getsockname()[1]}), 1)\n"
+                           "except PermissionError: pass\nprint('Nmap version 7.94')\n")
+        program.chmod(0o755)
+        assert runner._program_version(str(program), "nmap", 1) == "7.94"
+        listener.settimeout(0.2)
+        with pytest.raises(TimeoutError):
+            listener.accept()

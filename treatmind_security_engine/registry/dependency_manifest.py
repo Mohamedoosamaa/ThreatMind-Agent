@@ -24,6 +24,7 @@ class Package:
     extras: tuple[str, ...] = ()
     marker: str = ""                       # condition as in pyproject.toml
     build: str = ""                        # "" ready-made | "python" plain Python | "compiler" C compiler and headers
+    build_from: tuple[int, int] = (3, 0)   # first Python version for which ``build`` holds
     reason: str = ""                       # why the marker exists
     excluded_by_publisher: bool = False    # the marker follows the publisher, not a missing test of ours
     environment: str = "main"              # main | the name of an environment of its own
@@ -87,7 +88,7 @@ PACKAGES = MappingProxyType({item.name.lower(): item for item in (
     Package("ropper", "1.13.13", ("ropper",), marker="python_version < '3.14'", reason="No release supports Python 3.14 or later."),
     Package("pwntools", "4.11", ("pwn",)), Package("angr", "9.2", ("angr",)), Package("frida", "16.0", ("frida",)),
     Package("unicorn", "2.0", ("unicorn",)), Package("construct", "2.10.68", ("construct",)), Package("psutil", "5.9", ("psutil",)),
-    Package("yara-python", "4.5", ("yara",)), Package("yara-x", "1.0", ("yara_x",)), Package("pysigma", "1.0", ("sigma",)),
+    Package("yara-python", "4.5", ("yara",), build=_COMPILER, build_from=(3, 14)), Package("yara-x", "1.0", ("yara_x",)), Package("pysigma", "1.0", ("sigma",)),
     Package("oletools", "0.60.2", ("oletools",)), Package("volatility3", "2.8", ("volatility3",)), Package("pip-audit", "2.7", ("pip_audit",)),
     Package("cryptography", "42.0", ("cryptography",)), Package("reportlab", "4.4.9", ("reportlab",)),
     Package("anthropic", "2.23", ("anthropic",)), Package("openai", "1.0", ("openai",)),
@@ -98,8 +99,14 @@ PACKAGES = MappingProxyType({item.name.lower(): item for item in (
 # Builds TreatMind itself and the source-only packages below. Installed first, from the lock file.
 BUILD_PACKAGE = Package("setuptools", "70.1", ("setuptools",))
 # Helpers that other packages need and that are offered as source only. A source build runs their own setup code.
-SOURCE_BUILDS = MappingProxyType({**{name: item.build for name, item in PACKAGES.items() if item.build},
-                                  "mulpyplexer": _PYTHON, "arpy": _PYTHON, "filebytes": _PYTHON, "win-unicode-console": _PYTHON})
+_SOURCE_HELPERS = {"mulpyplexer": _PYTHON, "arpy": _PYTHON, "filebytes": _PYTHON, "win-unicode-console": _PYTHON}
+
+
+def source_builds(python: tuple[int, int]) -> dict[str, str]:
+    """The only packages that may be built from source on this Python version, and what the build needs."""
+    return {**{name: item.build for name, item in PACKAGES.items() if item.build and python >= item.build_from}, **_SOURCE_HELPERS}
+
+
 
 PROGRAMS = MappingProxyType({item.name: item for item in (
     Program("nmap", ("nmap",), "Nmap"), Program("tshark", ("tshark",), "Wireshark, with TShark selected"), Program("suricata", ("suricata",)),

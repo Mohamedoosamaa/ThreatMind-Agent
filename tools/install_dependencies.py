@@ -48,12 +48,13 @@ def parse(argv=None):
 def missing_programs(groups, system: str) -> list[str]:
     """What the platform script would have to install: package names for apt, product names for Windows."""
     from treatmind_security_engine.dependencies.environment import find_compiler, find_programs
+    source_build = compatibility.source_build
     present, names = find_programs(), []
     chosen = group_closure(groups)
     for name in dict.fromkeys(program for group in chosen for program in group.programs):
         if not PROGRAMS[name].package and not present[name]:
             names += PROGRAMS[name].apt if system == "apt" else filter(None, [PROGRAMS[name].windows])
-    if any(item.build == "compiler" for item in group_packages(groups)) and find_compiler() is None:
+    if any(source_build(item.name, sys.version_info[:2]) == "compiler" for item in group_packages(groups)) and find_compiler() is None:
         names += ("gcc", "python3-dev") if system == "apt" else ("Microsoft C++ Build Tools",)
     return names
 
