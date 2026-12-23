@@ -71,6 +71,9 @@ def status(environment: Path, options) -> dict:
     if options.json:
         print(json.dumps(value, indent=1))
     else:
+        for item in value["tools"]:
+            if item["summary"] in ("INCOMPATIBLE", "INSTALLATION_FAILED", "NOT_INSTALLED", "NOT_VERIFIED"):
+                print(f"  {item['tool_id']}: {item['summary']}. {item['reason'].splitlines()[0][:200]}")
         print("\n".join(f"{count:3} {name}" for name, count in value["summary"].items() if count))
     return value
 
