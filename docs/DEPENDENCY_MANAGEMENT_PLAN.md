@@ -1,9 +1,12 @@
 # Dependency management: audit and revised plan
 
-Revision 4.2, 23 December 2026. **Status: waiting for approval. Nothing is implemented. No dependency was installed and no system setting was changed.**
+Revision 4.3, 23 December 2026. **Status: waiting for approval. Nothing is implemented. No dependency was installed and no system setting was changed.**
 
 "Measured" means observed in a closed test network. "Trial" means a throwaway script outside the repository that showed whether a control can work. **A trial is not an
 implementation.** Until a control exists in TreatMind and passes its tests on a system, it counts as not verified there.
+
+**Revision 4.3** clarifies three points: who receives DNS queries (section 8, Appendices A and C), when a proof ends (section 13, decision 7), and how Checkov is kept off the network (section 10). It also corrects 11 rows of Appendix C that said "no contact"
+for tools that contact a service, and the number of programs that Lynis starts.
 
 **Revision 4.2** reconciles the figures for controlled runs and measurements (sections 2 and 13) and changes nothing else.
 
@@ -224,7 +227,7 @@ decision for you.
 
 A DNS query tells its server which host someone is interested in. It is a possible disclosure.
 
-| Resolver found | Treated as |
+| DNS server found in the settings | Treated as |
 |---|---|
 | On this machine, with a known forwarder | The forwarder is shown and judged |
 | Public address | **Outside service**: consent |
@@ -232,7 +235,23 @@ A DNS query tells its server which host someone is interested in. It is a possib
 | Marked by the owner | Runs, is shown and recorded |
 | Cannot be read | Consent |
 
-- The preview names the server and every name it would receive, including service names such as `api.shodan.io` and addresses that are sent as names (`ipwhois`).
+## Recipient and content of a DNS query
+
+These are two different things, and earlier text mixed them up:
+
+| | Answer |
+|---|---|
+| **Recipient** | **The DNS servers configured on this machine.** That does not mean that they are on this machine: they are often run by the internet provider, the company or a public service. The first one is asked; the next ones receive the same query if it does not answer. They usually pass it on to further servers |
+| **Content** | The name that is looked up. For `dns.lookup_records` this is the target's name, in 6 queries |
+| **Not a recipient** | The target itself. TreatMind does not contact it for a DNS lookup. If the target's owner runs the DNS server for that name, the query can still arrive there through the other servers |
+
+All configured servers are judged by the table above, and the strictest answer counts. `dns.lookup_records` therefore needs consent, unless every configured server is marked as the owner's own.
+
+The same holds for every other operation that uses a name. In the measurement, web, SMB and LDAP targets were entered as addresses, so Appendix C shows no lookup for them. With a name, each of them also sends that name to the configured DNS servers.
+
+## Rules
+
+- The preview names the configured servers and every name they would receive, including service names such as `api.shodan.io` and addresses that are sent as names (`ipwhois`).
 - No lookup for addresses, `localhost`, or names in the hosts file. One lookup for each name and assessment.
 - Reverse lookups are off. Turning them on needs consent and lists the addresses.
 - The browsers' own encrypted DNS will be switched off. **Not tested yet.**
@@ -343,6 +362,36 @@ They read files that may be hostile. Where the kernel limit or the separate proc
 | Changes this machine | Finding | Answer |
 |---|---|---|
 | **Lynis** | As administrator: `apt-get update`, package database lock, files in `/var/lib/apt`, `/var/run`, `/var/log`. The recording was stopped after 170 seconds, so there may be more | Asks. The package test and the version check will be switched off. The comment "Nothing on the host is changed" is wrong and will be corrected |
+
+## Checkov and the network
+
+**Today Checkov is not isolated from the network.** Two things are easily mistaken for isolation:
+
+| Measure | What it does | What it does not do |
+|---|---|---|
+| Own Python environment | Keeps its packages apart from the others | Nothing about the network |
+| `--skip-download`, used today | Stops the download of policy data | Checkov still asks `pypi.org` for its newest version, at most once an hour. It sends no file contents, but `pypi.org` sees the address of this machine |
+
+**Planned: the kernel limit of section 7.** TreatMind sets it before Checkov starts. Checkov and every program that it starts, such as `git`, inherit it and cannot remove it. The kernel then refuses to open network sockets (IPv4 and IPv6), sockets to local services, and raw sockets.
+
+**Trial on the Ubuntu test machine,** both runs with an empty cache and one sample file:
+
+| | Without the limit | With the limit |
+|---|---|---|
+| Name looked up | `pypi.org` | None |
+| Network sockets opened | 2 | 0. The kernel refused 6 attempts, local ones included |
+| Connections started | 1 | 0 |
+| Findings | 3 | The same 3 |
+| Error output, exit code | None, 1 (findings exist) | The same |
+
+Its controlled run also passed under the limit. So Checkov does not fail and does not report an error when the version query is refused.
+
+**Limits of this isolation**
+
+- It is a trial and not part of TreatMind yet. Until it is built and tested on a system, Checkov asks before it runs there, and the approval names `pypi.org`. There is no silent run without the limit.
+- It covers the network only. Checkov can still read and write files that the current user can reach.
+- The `io_uring` interface and connections that were already open must be handled as well (section 7).
+- Nothing was tried on Kali or Windows. Windows has no such limit, so Checkov asks there.
 
 # 11 Approval
 
@@ -467,11 +516,35 @@ A measurement is **never** proof that a tool works, and a controlled run is neve
 
 The two AI providers, Anthropic and SovereignEG, are not tools and are not in these numbers. They were not tested against the real service either.
 
-**A proof ends when the system changes.** The kernel of the test machine was updated during this work, and all 55 stored results (52 passed, 3 failed) became outdated at once. The runs were repeated with the same result. See decision 7.
-
 A controlled run proves that a tool works. It does not prove that it is harmless or stays within limits.
 
 **Python 3.13 stays the proposed baseline.** It becomes the baseline of a system only after installation and controlled runs passed on that system.
+
+## When a proof ends
+
+A controlled run is stored with a fingerprint of its surroundings. When the fingerprint no longer matches, the status becomes `NOT_VERIFIED`. The old record is kept, and only a new controlled run changes the status. This applies to passed and failed results. The seven untested tools have no result that could end.
+
+| Change | Today | If decision 7 is approved |
+|---|---|---|
+| Python version or build; path of the environment | Ends | Ends |
+| Version of the tool's own package; path, size or date of its program | Ends | Ends |
+| TreatMind's source file for this tool | Ends | Ends |
+| Other TreatMind code | Stays | Stays |
+| Operating system type, processor type, C library | Ends | Ends |
+| Release of the operating system, such as Ubuntu 24.04 to 26.04 | Only noticed through the kernel or C library | Ends |
+| Kernel **series**, such as 6.18 to 6.19 | Ends | Ends |
+| Kernel **build** within the same series, such as 6.18.44 build 4990 to 5705 | **Ends** | **Stays**, and the report says "system updated since" |
+| Time | Stays. There is no expiry date | The same. The report shows the date of the run |
+| Another machine or system | Never counts there | The same |
+
+**Decision 7 is about one row: the kernel build.** It also adds the release of the operating system as its own point. **Until it is approved, the column "Today" applies**, and the 52 results are valid only for kernel build 5705.
+
+**Changes that are not noticed today:** a new version of a package that the tool only depends on, a new browser revision for Playwright or Selenium, and, for Checkov, a change of Python or packages inside its own environment that leaves its start file as it is. After such a change, repeat the run by hand. Closing
+these gaps is not part of decision 7 and would need its own approval.
+
+**Two kinds of proof with different rules.** The rules above are for controlled runs: "the tool works". The tests of the controls in section 7 answer "the limit holds" and end with **every** kernel build, whatever is decided. Until they are repeated, the operations that depend on them ask.
+
+What happened: the kernel of the test machine changed from build 4990 to 5705, and all 55 stored results (52 passed, 3 failed) ended at once. The runs were repeated with the same result.
 
 ## Packages without a ready-made package
 
@@ -718,11 +791,11 @@ No firewall, network, DNS or service setting is changed. No script is downloaded
 | 4 | Should file tools ask on Windows until a control is tested there? | Yes |
 | 5 | Should `SecurityOrchestrator` enforce the policy too? Existing tests then need the preparation in section 15 | Yes. Otherwise a supported way around the policy remains |
 | 6 | Should the internal parts keep the strict list that five tests define, with a warning and marked as internal? | Yes. The alternative is to change five existing tests |
-| 7 | Should a proof end with every kernel build, as today, or only when system version, kernel series, Python, tool or TreatMind's code changes? | The second. The exact build stays in the record, and the report shows "system updated since". The tests of the kernel limit repeat after every kernel change in both cases |
+| 7 | Should the proof of a controlled run end with every kernel **build**, as today, or only with a new kernel **series**? All other reasons to end are in section 13 | Only with a new series. The exact build stays in the record, and the report shows "system updated since". The tests of the controls end with every build in both cases. Until you approve this, today's rule applies |
 
 # Appendix A: What is sent to whom
 
-Every lookup by name also sends that name to the DNS server of this machine (section 8). Every contacted service sees the network address of this machine. **"Sign-in" names how a key is sent. Keys are never part of the data column.**
+"Configured DNS servers" are the servers in the settings of this machine; they are usually somewhere else (section 8). Every operation that uses a name also sends that name to them. Every contacted service sees the network address of this machine. **"Sign-in" names how a key is sent. Keys are never part of the data column.**
 
 | Operation | Recipient | Data | Sign-in |
 |---|---|---|---|
@@ -736,9 +809,9 @@ Every lookup by name also sends that name to the DNS server of this machine (sec
 | `misp.search_attributes` | The configured MISP server | IP address or domain | Header `Authorization` |
 | `elasticsearch.search_alerts` | The configured Elasticsearch server | IP address or domain, time range | Header `Authorization: ApiKey` |
 | `splunk.search_alerts` | The configured Splunk server | IP address or domain, time range | Header `Authorization: Bearer` |
-| `dns.lookup_records` | DNS server of this machine | Host name, 6 queries | None |
-| `nmap.scan_network` | The target; today also the DNS server | Probes; addresses for reverse lookups, which will be off | None |
-| `checkov.scan_configuration` | `pypi.org` | A version query, which the kernel limit will stop | None |
+| `dns.lookup_records` | The configured DNS servers, which usually ask others. Not the target itself | The target's name, 6 queries | None |
+| `nmap.scan_network` | The target; today also the configured DNS servers | Probes; addresses for reverse lookups, which will be off | None |
+| `checkov.scan_configuration` | `pypi.org` | Today a version query, at most once an hour. The planned kernel limit stops it (section 10) | None |
 | `pwntools.review_hardening` | `pypi.org`, weekly | A version query, which will be switched off | None |
 | `lynis.audit_host` | Package servers of the system; `lynis-latest-version.cisofy.com` when a DNS tool is installed | Requests for package lists; a version query. Both will be switched off | None |
 | `docker.inspect_container` | Docker service, local by default. A remote one must be in the scope | Container name | Docker's own settings |
@@ -816,7 +889,7 @@ R: "yes" means that the package and everything it needs are offered ready-made f
 
 "Decision" is the proposal for Linux with default settings and an authorized target, **after the named limit is implemented and tested**. Until then, everything that depends on it asks. The last three columns were measured on Ubuntu 24.04. Python itself and system helpers are not listed as programs. Tools whose lookup failed in the closed network may contact more servers when they succeed.
 
-| Operation | Decision | Limited by | Outside names looked up | Programs started | Observed |
+| Operation | Decision | Limited by | Names looked up, sent to the configured DNS servers | Programs started | Observed |
 |---|---|---|---|---|---|
 | `aiohttp.inspect_http` | Runs as one document, within the budget and after the risk was acknowledged; else asks | Library gate | none | none | 2 requests; follows redirects within the host, also to another port, with both |
 | `angr.analyze_control_flow` | Runs | Kernel | none | none | No contact, no lasting change |
@@ -861,20 +934,20 @@ R: "yes" means that the package and everything it needs are offered ready-made f
 | `x509-audit.audit_certificate` | Runs | Kernel | none | none | No contact, no lasting change |
 | `yara.scan_rules` | Runs | Kernel | none | none | No contact, no lasting change |
 | `yara-x.scan_rules` | Runs | Kernel | none | none | No contact, no lasting change |
-| `abuseipdb.lookup_reputation` | Consent | None yet | `api.abuseipdb.com` | none | No contact, no lasting change |
-| `censys.lookup_host` | Consent | None yet | `search.censys.io` | none | No contact, no lasting change |
-| `dns.lookup_records` | Consent | None yet | the target (6 queries) | none | No contact, no lasting change |
-| `elasticsearch.search_alerts` | Consent | None yet | `elastic.lab.test` | none | No contact, no lasting change |
-| `ipwhois.lookup_address` | Consent | None yet | `…origin.asn.cymru.com` with the address in the name, `whois.cymru.com`, `whois.arin.net` | none | No contact, no lasting change |
-| `misp.search_attributes` | Consent | None yet | `misp.lab.test` | none | No contact, no lasting change |
-| `pip-audit.audit_dependencies` | Consent | Arguments only | `pypi.org` | `pip-audit` | No contact, no lasting change |
-| `shodan.lookup_host` | Consent | None yet | `api.shodan.io` | none | No contact, no lasting change |
-| `splunk.search_alerts` | Consent | None yet | `splunk.lab.test` | none | No contact, no lasting change |
-| `virustotal.lookup_hash` | Consent | None yet | `www.virustotal.com` | none | No contact, no lasting change |
-| `whois.lookup_registration` | Consent | None yet | `whois.iana.org` | none | No contact, no lasting change |
+| `abuseipdb.lookup_reputation` | Consent | None yet | `api.abuseipdb.com` | none | Tried to contact its service; the closed network did not let it through. No lasting change |
+| `censys.lookup_host` | Consent | None yet | `search.censys.io` | none | Tried to contact its service; the closed network did not let it through. No lasting change |
+| `dns.lookup_records` | Consent, unless every configured DNS server is marked as the owner's own | None yet | the target's name (6 queries) | none | Contacted only the DNS server. No contact with the target |
+| `elasticsearch.search_alerts` | Consent | None yet | the configured server | none | Tried to contact its service; the closed network did not let it through. No lasting change |
+| `ipwhois.lookup_address` | Consent | None yet | `…origin.asn.cymru.com` with the address in the name, `whois.cymru.com`, `whois.arin.net` | none | Tried to contact its service; the closed network did not let it through. No lasting change |
+| `misp.search_attributes` | Consent | None yet | the configured server | none | Tried to contact its service; the closed network did not let it through. No lasting change |
+| `pip-audit.audit_dependencies` | Consent | Arguments only | `pypi.org` | `pip-audit` | Tried to contact its service; the closed network did not let it through. No lasting change |
+| `shodan.lookup_host` | Consent | None yet | `api.shodan.io` | none | Tried to contact its service; the closed network did not let it through. No lasting change |
+| `splunk.search_alerts` | Consent | None yet | the configured server | none | Tried to contact its service; the closed network did not let it through. No lasting change |
+| `virustotal.lookup_hash` | Consent | None yet | `www.virustotal.com` | none | Tried to contact its service; the closed network did not let it through. No lasting change |
+| `whois.lookup_registration` | Consent | None yet | `whois.iana.org` | none | Tried to contact its service; the closed network did not let it through. No lasting change |
 | `docker.inspect_container` | Asks | Arguments only | — | `docker` | **Not measured**: no Docker service in the test network |
 | `frida.inspect_process` | Asks | Arguments only | none | none | Reads the list of all processes, stores a lasting identity file in the home folder, tries the system message bus and the USB service, unpacks a helper to `/tmp` |
-| `lynis.audit_host` | Asks | Arguments only | package servers: `archive.ubuntu.com`, `security.ubuntu.com`, `download.docker.com` | many | Runs `apt-get update` on the host, writes to `/var/lib/apt`, `/var/run` and `/var/log`; starts about 2,900 helper programs |
+| `lynis.audit_host` | Asks | Arguments only | package servers: `archive.ubuntu.com`, `security.ubuntu.com`, `download.docker.com` | many | Runs `apt-get update` on the host, writes to `/var/lib/apt`, `/var/run` and `/var/log`; starts more than 13,000 short helper programs |
 | `mitmproxy.inspect_proxied` | Asks | Arguments only | none | `mitmdump` | 1 request through the local proxy; no redirect followed (from code) |
 | `nmap.scan_network` | Asks | Arguments only | none | `nmap` | With version detection: 8 web requests to one port, one of them `POST`, and name lookups of the address. Without it and with `-n`: neither |
 | `schemathesis.test_schema` | Asks | None yet | none | `git` | Called `GET /users/75/delete` because the specification lists it |

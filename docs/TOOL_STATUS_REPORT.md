@@ -1,7 +1,7 @@
 # Tool status report
 
 Controlled runs on 23 December 2026, 02:19 to 02:20 UTC, with `treatmind-verify --allow-external`. Code: commit `92cef32`; later commits changed
-only documents. Mocked unit tests do not count as proof here.
+only documents and the way the dashboard stops (`agent/web_dashboard.py`). No tool code changed, and all stored results still match. Mocked unit tests do not count as proof here.
 
 **These results are valid only for this system:** Ubuntu 24.04, Linux kernel 6.18.44 (build 5705), 64-bit Intel or AMD processor, run as
 administrator. 61 tools use Python 3.13.18. Checkov uses its own environment with Python 3.12.3. **Windows 11 and Kali Linux: every tool is
@@ -56,11 +56,33 @@ Use **52 of 62** for this system, and **51** when the question is about Python 3
 | **52 = 51 + 1** | This report and the plan since revision 4 | **Current** |
 | 60 and 61 | Plan, sections 13 and 2 | Right, but about measured behavior, not about working tools |
 
-## Proofs and system updates
+## When a proof ends
 
-A proof belongs to the exact system it was made on, including the kernel build. During this work the kernel of the test machine was updated, and
-**all 55 stored results (52 passed, 3 failed) became outdated at once**: TreatMind showed 0 verified tools until the runs were repeated. The result after the repetition was the same.
-On your machine, repeat the controlled runs after system updates. Whether a small kernel update should have this effect is decision 7 in the plan.
+The same text is in `DEPENDENCY_MANAGEMENT_PLAN.md`, section 13. "Section 7" and "decision 7" refer to that plan.
+
+A controlled run is stored with a fingerprint of its surroundings. When the fingerprint no longer matches, the status becomes `NOT_VERIFIED`. The old record is kept, and only a new controlled run changes the status. This applies to passed and failed results. The seven untested tools have no result that could end.
+
+| Change | Today | If decision 7 is approved |
+|---|---|---|
+| Python version or build; path of the environment | Ends | Ends |
+| Version of the tool's own package; path, size or date of its program | Ends | Ends |
+| TreatMind's source file for this tool | Ends | Ends |
+| Other TreatMind code | Stays | Stays |
+| Operating system type, processor type, C library | Ends | Ends |
+| Release of the operating system, such as Ubuntu 24.04 to 26.04 | Only noticed through the kernel or C library | Ends |
+| Kernel **series**, such as 6.18 to 6.19 | Ends | Ends |
+| Kernel **build** within the same series, such as 6.18.44 build 4990 to 5705 | **Ends** | **Stays**, and the report says "system updated since" |
+| Time | Stays. There is no expiry date | The same. The report shows the date of the run |
+| Another machine or system | Never counts there | The same |
+
+**Decision 7 is about one row: the kernel build.** It also adds the release of the operating system as its own point. **Until it is approved, the column "Today" applies**, and the 52 results are valid only for kernel build 5705.
+
+**Changes that are not noticed today:** a new version of a package that the tool only depends on, a new browser revision for Playwright or Selenium, and, for Checkov, a change of Python or packages inside its own environment that leaves its start file as it is. After such a change, repeat the run by hand. Closing
+these gaps is not part of decision 7 and would need its own approval.
+
+**Two kinds of proof with different rules.** The rules above are for controlled runs: "the tool works". The tests of the controls in section 7 answer "the limit holds" and end with **every** kernel build, whatever is decided. Until they are repeated, the operations that depend on them ask.
+
+What happened: the kernel of the test machine changed from build 4990 to 5705, and all 55 stored results (52 passed, 3 failed) ended at once. The runs were repeated with the same result.
 
 ## Other counts
 
