@@ -19,8 +19,8 @@ SEVERITY_ALIASES = {"INFO": "INFORMATIONAL", "INFORMATION": "INFORMATIONAL", "MO
 STATUS_WEIGHT = {ExecutionStatus.COMPLETED.value: 1.0, ExecutionStatus.FAILED.value: 0.2}
 STATIC_TOOLS = {"pefile", "lief", "capstone", "pwntools", "angr", "construct", "ropper"}
 CATEGORY_BY_TOOL = {
-    "nmap": "network", "scapy": "network", "pyshark": "network", "dpkt": "network", "netaddr": "network", "netifaces": "network", "impacket-smb": "infrastructure", "ldap3": "infrastructure", "docker": "infrastructure",
-    "requests": "web", "httpx": "web", "aiohttp": "web", "html-parser": "web", "selenium": "web", "playwright": "web", "wafw00f": "web", "mitmproxy": "web",
+    "nmap": "network", "scapy": "network", "pyshark": "network", "dpkt": "network", "netaddr": "network", "netifaces": "network", "impacket": "infrastructure", "ldap3": "infrastructure", "docker": "infrastructure",
+    "requests": "web", "httpx": "web", "aiohttp": "web", "beautifulsoup4": "web", "selenium": "web", "playwright": "web", "wafw00f": "web", "mitmproxy": "web",
     "passlib": "authentication", "bcrypt": "authentication", "argon2-cffi": "authentication", "pyjwt": "authentication", "python-jose": "authentication",
     "pefile": "binary", "lief": "binary", "capstone": "binary", "keystone": "binary", "ropper": "binary", "pwntools": "binary", "angr": "binary", "frida": "binary", "unicorn": "binary", "construct": "binary",
     "dns": "reconnaissance", "whois": "reconnaissance", "ipwhois": "reconnaissance", "shodan": "reconnaissance", "censys": "reconnaissance",
@@ -376,9 +376,9 @@ class FindingDeduplicator:
 
 class FindingCorrelator:
     """Deterministic cross-category links backed by shared technical evidence."""
-    NETWORK_TOOLS = {"nmap", "impacket-smb", "scapy", "pyshark", "dpkt"}
-    INFRA_TOOLS = {"impacket-smb", "ldap3", "docker"}
-    WEB_TOOLS = {"requests", "httpx", "aiohttp", "html-parser", "selenium", "playwright", "wafw00f", "mitmproxy"}
+    NETWORK_TOOLS = {"nmap", "impacket", "scapy", "pyshark", "dpkt"}
+    INFRA_TOOLS = {"impacket", "ldap3", "docker"}
+    WEB_TOOLS = {"requests", "httpx", "aiohttp", "beautifulsoup4", "selenium", "playwright", "wafw00f", "mitmproxy"}
     AUTH_TOOLS = {"passlib", "bcrypt", "argon2-cffi", "pyjwt", "python-jose"}
     BINARY_TOOLS = {"pefile", "lief", "capstone", "keystone", "ropper", "pwntools", "angr", "frida", "unicorn", "construct"}
 

@@ -6,7 +6,9 @@ from treatmind_security_engine.core import (
     FindingDeduplicator, FindingNormalizer, PluginManager, RiskAssessmentEngine,
     SecurityOrchestrator, Severity, ToolExecution,
 )
+from treatmind_security_engine.core.assessment import CATEGORY_BY_TOOL
 from treatmind_security_engine.policy import DeclaredBehavior
+from treatmind_security_engine.registry import build_platform_tool_registry
 from treatmind_security_engine.targets import NetworkTarget
 
 
@@ -132,6 +134,28 @@ def test_correlator_links_shared_network_service_and_infrastructure_evidence():
     assert groups[0].relationship_type == "exposed_service_and_infrastructure_configuration"
     assert {item["field"] for item in groups[0].evidence_support} >= {"port", "service"}
     assert 0 <= groups[0].confidence_score <= 1
+
+
+def test_correlator_links_nmap_and_impacket_by_their_registered_identifiers():
+    registry = build_platform_tool_registry()
+    nmap, impacket = (registry.scanner_id(tool_id) for tool_id in ("nmap", "impacket"))
+    evidence = {"host": "192.0.2.10", "port": 445}
+    exposed = finding("Exposed SMB service", "SMB is reachable.", nmap, evidence, classification="exposure_observation")
+    unsigned = finding("SMB signing not required", "The server does not require signing.", impacket,
+                       {**evidence, "signing_required": False})
+    canonical = FindingDeduplicator().deduplicate(normalize([exposed], tool=nmap) + normalize([unsigned], tool=impacket))
+    groups = FindingCorrelator().correlate(canonical)
+    assert [group.relationship_type for group in groups] == ["exposed_service_and_infrastructure_configuration"]
+    assert set(groups[0].scanners_involved) == {"nmap", "impacket"}
+
+
+def test_assessment_uses_only_registered_tool_identifiers():
+    registry = build_platform_tool_registry()
+    registered = {registry.scanner_id(item.tool_id) for item in registry.definitions()}
+    groups = [value for name, value in vars(FindingCorrelator).items() if name.endswith("_TOOLS")]
+    assert len(groups) == 5
+    assert set().union(CATEGORY_BY_TOOL, *groups) <= registered
+    assert (CATEGORY_BY_TOOL["impacket"], CATEGORY_BY_TOOL["beautifulsoup4"]) == ("infrastructure", "web")
 
 
 def test_correlator_requires_cross_scanner_support_and_matching_evidence():
