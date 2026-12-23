@@ -28,6 +28,7 @@ from pathlib import Path
 from typing import Any, Callable, Mapping
 from urllib.parse import urlsplit
 
+from ..core import name_resolution
 from ..core.result import ExecutionStatus, ToolExecution
 from ..registry.platform_catalog import build_platform_tool_registry, tool_profile
 from ..targets import (APITarget, ArtifactTarget, AuthenticationTarget, BinaryTarget, CaptureTarget, CertificateTarget,
@@ -58,6 +59,7 @@ class VerificationResult:
     duration_seconds: float = 0.0
     started_at: str = ""
     finished_at: str = ""
+    build: str = ""              # exact kernel or system build; a new one within the same series does not end the proof
     runtime: str = ""            # readable form of where it ran; ``environment`` is the exact fingerprint
     needs: Mapping[str, Any] = field(default_factory=dict)  # the open question when the run was left out
 
@@ -80,6 +82,7 @@ class CaseContext:
         self.directory = directory
         self.stack = stack
         self.environment: dict[str, str] = {}
+        self.own_services: tuple[str, ...] = ()  # sample services that the case started itself
         self.own_page = False  # whether the target is TreatMind's own sample server
 
     def write(self, name: str, text: str) -> str:
@@ -157,6 +160,13 @@ def _auth(_):
 
 def _public_ip(_):
     return IPAddressTarget("8.8.8.8", "ip", ["8.8.8.8"])
+
+
+def _sample_domain(context):
+    port = context.stack.enter_context(fixtures.dns_service())
+    context.stack.enter_context(name_resolution.sample_servers("127.0.0.1", port))
+    context.own_services = ("127.0.0.1",)
+    return DomainTarget("sample.example", "domain", ["sample.example"])
 
 
 def _public_domain(_):
@@ -446,6 +456,51 @@ def _scanner_digests() -> dict[str, str]:
     return digests
 
 
+# Chosen with ``sample_dns``: the same tool against a DNS server that the test starts on this machine.
+SAMPLE_DNS_CASE = VerificationCase("sample.example resolves to 192.0.2.10 through a sample DNS server on this machine.", _sample_domain,
+                                   lambda item: _finds("DNS records discovered")(item) and "192.0.2.10" in str(item.findings[0].evidence))
+
+
+def system_identity() -> dict[str, str]:
+    """What has to stay the same on the system for a proof to stay valid: its release and the kernel series, not every build."""
+    release = platform.release()
+    if sys.platform == "win32":
+        edition, series = f"{platform.win32_edition()} {release}", platform.version()  # 10.0.26100: the feature release
+    else:
+        try:
+            found = platform.freedesktop_os_release()
+            edition = f"{found.get('ID', '')} {found.get('VERSION_ID', '')}".strip()
+        except (OSError, AttributeError):
+            edition = platform.mac_ver()[0]
+        series = ".".join(re.findall(r"\d+", release)[:2])
+    return {"system": platform.system(), "machine": platform.machine(), "c_library": " ".join(platform.libc_ver()), "release": edition, "series": series}
+
+
+def system_build() -> str:
+    return f"{platform.release()} {platform.version()}".strip()
+
+
+def program_python(tool_id: str) -> str | None:
+    """The Python version of an outside program that brings its own environment, such as Checkov."""
+    from ..scanners.blue_team.base import find_program
+    profile = tool_profile(tool_id)
+    for name in (profile.executables if profile else ()):
+        found = find_program(name)
+        if not found:
+            continue
+        try:
+            with open(found, "rb") as stream:
+                first = stream.readline(400)
+            interpreter = Path(first[2:].decode("utf-8").strip().split(" ")[0]) if first.startswith(b"#!") else Path(found)
+            text = (interpreter.parent.parent / "pyvenv.cfg").read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError):
+            continue
+        version = re.search(r"(?m)^version(?:_info)?\s*=\s*(\d+\.\d+(?:\.\d+)?)", text)
+        if version:
+            return version.group(1)
+    return None
+
+
 def environment_fingerprint(tool_id: str) -> str:
     """Identify what a verification result depends on, so that a changed setup is not reported as verified."""
     from ..scanners.blue_team.base import find_program
@@ -456,7 +511,7 @@ def environment_fingerprint(tool_id: str) -> str:
         if found:
             info = os.stat(found)
             programs[name] = [os.path.realpath(found), info.st_size, info.st_mtime_ns]
-    identity = {"python": sys.version, "platform": platform.platform(), "executable": sys.prefix, "version": _package_version(profile),
+    identity = {"python": sys.version, "system": system_identity(), "executable": sys.prefix, "version": _package_version(profile),
                 "programs": programs, "scanner": _scanner_digests().get(tool_id)}
     return "sha256:" + hashlib.sha256(json.dumps(identity, sort_keys=True).encode("utf-8")).hexdigest()
 
@@ -480,7 +535,7 @@ def _now() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
-def verify_tool(tool_id: str, *, allow_external: bool = False, authorization=None, audit=None) -> VerificationResult:
+def verify_tool(tool_id: str, *, allow_external: bool = False, authorization=None, audit=None, sample_dns: bool = False) -> VerificationResult:
     """Run one controlled case. Call this from a dedicated process: it sets environment variables.
 
     The same operation rules apply as for an assessment. ``authorization`` and ``audit`` are the ones of ``policy``.
@@ -492,10 +547,10 @@ def verify_tool(tool_id: str, *, allow_external: bool = False, authorization=Non
     registry = build_platform_tool_registry()
     definition = registry.get(tool_id)
     operation = definition.supported_operation_ids[0]
-    case = CASES.get(tool_id)
+    case = SAMPLE_DNS_CASE if sample_dns and tool_id == "dns" else CASES.get(tool_id)
     base = {"tool_id": tool_id, "operation_id": operation, "environment": environment_fingerprint(tool_id),
             "version": tool_version(tool_id), "started_at": _now(),
-            "runtime": f"Python {platform.python_version()} on {platform.system()}", "expected": case.expected if case else ""}
+            "build": system_build(), "runtime": f"Python {program_python(tool_id) or platform.python_version()} on {platform.system()}", "expected": case.expected if case else ""}
 
     def result(outcome, reason, **values):
         return VerificationResult(outcome=outcome, reason=reason, finished_at=_now(), **{**base, **values})
@@ -524,6 +579,7 @@ def verify_tool(tool_id: str, *, allow_external: bool = False, authorization=Non
             authorization = authorization or Authorization(actor="verification")
             if authorization.approval_source(f"{tool_id}.{operation}", "") and context.own_page:
                 authorization.acknowledged |= {target.identifier}
+            authorization.own_services |= set(context.own_services)
             deadlines = {tool_id: ScannerDeadline(float(definition.default_timeout_seconds))} if isolation_available() else None
             try:
                 assessment = SecurityEngine().run_assessment(target, scanners=(tool_id,), deadlines=deadlines, authorization=authorization,
@@ -590,7 +646,7 @@ def _run_child(arguments, environment, timeout: float, cancelled) -> str:
 
 def verify_in_subprocess(tool_id: str, *, allow_external: bool = False, timeout: float = 400.0,
                          cancelled: Callable[[], bool] | None = None, approvals=(), consents=(), own_services=(),
-                         audit_database: str | os.PathLike | None = None) -> VerificationResult:
+                         audit_database: str | os.PathLike | None = None, sample_dns: bool = False) -> VerificationResult:
     """Run one case in its own interpreter, so a crash or a changed environment cannot affect the caller.
 
     ``approvals`` and ``consents`` name what a person allowed for this run. They need ``audit_database``.
@@ -605,6 +661,8 @@ def verify_in_subprocess(tool_id: str, *, allow_external: bool = False, timeout:
         arguments += ["--audit-database", os.fspath(audit_database)]
     else:
         arguments.append("--no-audit")
+    if sample_dns:
+        arguments.append("--sample-dns")
     environment = dict(os.environ)
     root = str(Path(__file__).resolve().parents[2])
     environment["PYTHONPATH"] = os.pathsep.join(filter(None, (root, environment.get("PYTHONPATH"))))

@@ -8,6 +8,7 @@ import re
 from datetime import date, datetime
 from urllib.parse import urlparse
 
+from ..core import name_resolution
 from ..core.base_scanner import BaseScanner
 from ..core.result import ExecutionStatus, Finding, Severity, ToolExecution
 from ..targets import DomainTarget, IPAddressTarget, WebTarget
@@ -42,7 +43,10 @@ class DNSScanner(ReconScanner):
     def run_scan(self):
         import dns.exception
         import dns.resolver
-        resolver = dns.resolver.Resolver()
+        sample = name_resolution.sample_in_use()
+        resolver = dns.resolver.Resolver(configure=False) if sample else dns.resolver.Resolver()
+        if sample:
+            resolver.nameservers, resolver.port = list(sample[0]), sample[1]
         resolver.timeout = float(os.getenv("TREATMIND_DNS_TIMEOUT", "3"))
         resolver.lifetime = float(os.getenv("TREATMIND_DNS_LIFETIME", "6"))
         data, errors = {}, {}

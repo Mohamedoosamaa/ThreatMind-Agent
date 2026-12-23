@@ -24,7 +24,7 @@ from ..policy.operation_risk import usual_answer
 from ..registry.models import ToolAvailabilityState
 from ..registry.platform_catalog import tool_profile
 from ..registry.service import ToolRegistry
-from ..verification.runner import CASES, environment_fingerprint, program_versions, tool_version
+from ..verification.runner import CASES, environment_fingerprint, program_versions, system_build, tool_version
 from .platform_store import PlatformStore
 
 INTEGRATION_LABELS = {"python_library": "Python library", "executable": "External program",
@@ -123,6 +123,9 @@ class ToolCatalog:
             operational, reason = "OPERATIONAL", "A controlled run in this setup returned the expected result."
         else:
             operational, reason = "FAILED", verification["reason"]
+        updated = bool(verification) and not stale and outcome != "SKIPPED" and bool(verification.get("build")) and verification["build"] != system_build()
+        if updated:
+            reason += " The system was updated since, within the same kernel series."
         running = activity.get("running_in")
         if value["readiness_status"] != "READY":
             status = value["readiness_status"]
@@ -133,7 +136,7 @@ class ToolCatalog:
         else:
             status = "READY"
         value.update({
-            "status": status, "operational_status": operational, "operational_reason": reason,
+            "status": status, "operational_status": operational, "operational_reason": reason, "system_updated_since": updated,
             "execution_status": "RUNNING" if running else "IDLE", "running_in": running,
             "last_verified_at": verification["finished_at"] if verification and outcome != "SKIPPED" else None,
             "last_execution": activity.get("last_execution"), "last_success": activity.get("last_success"),

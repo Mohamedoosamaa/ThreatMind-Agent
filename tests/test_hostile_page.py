@@ -39,6 +39,7 @@ def test_one_document_sends_exactly_the_announced_requests(tool, path, site, tmp
         return
     assert sorted(method for _, method, _ in site.seen) == sorted(METHODS[tool])
     assert {(server, address) for server, _, address in site.seen} == {("own", path)} and site.packets() == 0
+    assert site.signed == []  # the page sets a cookie, and nobody sends it back
     if tool != "playwright" or path == "/":  # the browser check stops at a redirect out of the scope, another port included
         assert execution.status is ExecutionStatus.COMPLETED, execution.message
     if path == "/to-port" or path == "/to-outside":
@@ -77,6 +78,14 @@ def test_approved_redirects_stay_on_the_same_port(site, tmp_path):
     site.seen.clear()
     run("requests", site, tmp_path / "b", "/to-logout", {"follow_redirects": True}, approvals=["requests.inspect_http"])
     assert ("own", "GET", "/logout?all=1") in site.seen  # this is what the approval allowed
+
+
+@pytest.mark.parametrize("tool", ["requests", "httpx", "aiohttp"])
+def test_a_cookie_is_not_carried_through_redirects(tool, site, tmp_path):
+    operation = f"{tool}.inspect_http"
+    execution = run(tool, site, tmp_path, "/to-logout", {"follow_redirects": True}, approvals=[operation])
+    assert execution.status is ExecutionStatus.COMPLETED, execution.message
+    assert ("own", "GET", "/logout?all=1") in site.seen and site.signed == []
 
 
 def test_page_code_gets_only_reading_methods_to_its_own_address(site, tmp_path):

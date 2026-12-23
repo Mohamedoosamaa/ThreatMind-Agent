@@ -9,6 +9,7 @@ import ipaddress
 import os
 import socket
 import sys
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -41,7 +42,39 @@ def _servers(path: Path) -> tuple[str, ...]:
     return tuple(dict.fromkeys(found))
 
 
+_sample: tuple[tuple[str, ...], int] | None = None
+
+
+@contextmanager
+def sample_servers(address: str, port: int):
+    """Use TreatMind's own sample DNS server on this machine. Only the controlled test does this; no setting leads here."""
+    global _sample
+    if not ipaddress.ip_address(address).is_loopback:
+        raise ValueError("a sample server must be on this machine")
+    _sample = ((address,), port)
+    try:
+        yield
+    finally:
+        _sample = None
+
+
+def sample_in_use():
+    return _sample
+
+
+def query_addresses() -> tuple[tuple[str, int], ...]:
+    """Where a DNS lookup of this process sends its queries."""
+    if _sample is not None:
+        return tuple((address, _sample[1]) for address in _sample[0])
+    try:
+        return tuple((address, 53) for address in _servers(RESOLV_CONF))
+    except OSError:
+        return ()
+
+
 def dns_settings() -> DnsSettings:
+    if _sample is not None:
+        return DnsSettings(_sample[0], "TreatMind's own sample server.")
     if sys.platform == "win32":
         return DnsSettings((), "The DNS servers of this system could not be read.")
     try:

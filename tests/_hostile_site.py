@@ -32,13 +32,15 @@ SPECIFICATION = {"openapi": "3.0.0", "info": {"title": "t", "version": "1"}, "pa
 
 @contextmanager
 def hostile_site():
-    """``seen`` lists (server, method, path); ``datagrams`` counts packets at the peer-connection address."""
-    seen, servers = [], {}
+    """``seen`` lists (server, method, path); ``signed`` lists requests with a cookie or sign-in; ``datagrams`` counts packets at the peer-connection address."""
+    seen, signed, servers = [], [], {}
 
     class Handler(BaseHTTPRequestHandler):
         def answer(self):
             self.rfile.read(int(self.headers.get("Content-Length") or 0))
             seen.append((self.server.name, self.command, self.path))
+            if self.headers.get("Cookie") or self.headers.get("Authorization"):
+                signed.append((self.command, self.path))
             status, headers, body = 200, {"Content-Type": "text/html"}, b"ok"
             if self.path == "/":
                 body = PAGE.encode()
@@ -58,6 +60,7 @@ def hostile_site():
             for name, value in headers.items():
                 self.send_header(name, value)
             self.send_header("Content-Length", str(len(body)))
+            self.send_header("Set-Cookie", "tracking=1; Path=/")
             self.end_headers()
             if self.command != "HEAD":
                 self.wfile.write(body)
@@ -80,7 +83,7 @@ def hostile_site():
         except TimeoutError:
             return 0
     try:
-        yield SimpleNamespace(base=f"http://127.0.0.1:{servers['own'].server_port}", port=servers["own"].server_port, seen=seen, packets=packets)
+        yield SimpleNamespace(base=f"http://127.0.0.1:{servers['own'].server_port}", port=servers["own"].server_port, seen=seen, signed=signed, packets=packets)
     finally:
         for server in servers.values():
             server.shutdown()

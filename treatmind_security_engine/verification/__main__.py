@@ -27,6 +27,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--output", help="write the results to this JSON file")
     parser.add_argument("--json", action="store_true", help="print JSON instead of a table")
     parser.add_argument("--in-process", action="store_true", help=argparse.SUPPRESS)
+    parser.add_argument("--sample-dns", action="store_true",
+                        help="test the DNS tool against a sample server on this machine; nothing outside is contacted")
     parser.add_argument("--no-audit", action="store_true", help=argparse.SUPPRESS)
     add_authorization_options(parser)
     args = parser.parse_args(argv)
@@ -40,7 +42,7 @@ def main(argv: list[str] | None = None) -> int:
         from ..policy.audit import AuditLog
         audit = None if args.no_audit else AuditLog(args.audit_database)
         try:
-            results = [verify_tool(tool, allow_external=args.allow_external, authorization=authorization_from(args), audit=audit) for tool in tools]
+            results = [verify_tool(tool, allow_external=args.allow_external, sample_dns=args.sample_dns, authorization=authorization_from(args), audit=audit) for tool in tools]
         finally:
             if audit is not None:
                 audit.close()
@@ -51,7 +53,7 @@ def main(argv: list[str] | None = None) -> int:
             audit.close()
 
         def run(tool, approvals=tuple(args.approve), consents=tuple(args.consent)):
-            return verify_in_subprocess(tool, allow_external=args.allow_external, approvals=approvals, consents=consents,
+            return verify_in_subprocess(tool, allow_external=args.allow_external, sample_dns=args.sample_dns, approvals=approvals, consents=consents,
                                         own_services=own_services(args.own_service), audit_database=path)
         with ThreadPoolExecutor(args.workers) as pool:
             results = list(pool.map(run, tools))

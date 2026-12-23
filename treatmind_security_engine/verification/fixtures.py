@@ -30,6 +30,35 @@ def _openapi(base: str) -> dict:
 
 
 @contextmanager
+def dns_service():
+    """A DNS server on this machine that knows one name: sample.example is 192.0.2.10. Yields its port."""
+    server = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    server.bind(("127.0.0.1", 0))
+
+    def answer():
+        while True:
+            try:
+                query, sender = server.recvfrom(4096)
+            except OSError:
+                return
+            end = query.index(b"\0", 12) + 5  # the name, its type and class
+            question = query[12:end]
+            known = question == b"\x06sample\x07example\0\0\x01\0\x01"
+            record = b"\xc0\x0c\0\x01\0\x01\0\0\0\x3c\0\x04" + bytes((192, 0, 2, 10)) if known else b""
+            server.sendto(query[:2] + b"\x85\x80\0\x01" + (b"\0\x01" if known else b"\0\0") + b"\0\0\0\0" + question + record, sender)
+    thread = threading.Thread(target=answer, daemon=True)
+    thread.start()
+    try:
+        yield server.getsockname()[1]
+    finally:
+        try:
+            server.shutdown(socket.SHUT_RDWR)  # wakes the thread
+        except OSError:
+            pass
+        server.close()
+
+
+@contextmanager
 def http_service():
     """A small loopback web application with one page and one documented API operation."""
     class Handler(BaseHTTPRequestHandler):

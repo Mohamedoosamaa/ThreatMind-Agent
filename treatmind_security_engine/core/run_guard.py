@@ -152,6 +152,9 @@ def _limit_libraries(gate: RequestGate, libraries: tuple[str, ...]) -> None:
             async def checked_request(self, method, url, **options):
                 if options.get("allow_redirects", True):
                     _stop(f"{method} {_short(url)} (redirects inside the library)")
+                # The library adds a cookie later, where this check would not see it.
+                if options.get("cookies") or self.cookie_jar.filter_cookies(self._build_url(url)):
+                    _stop(f"{method} {_short(url)} (with a cookie)")
                 gate.check(method, str(url), [*self.headers.items(), *dict(options.get("headers") or {}).items()], options.get("data") or b"")
                 return await request_once(self, method, url, **options)
             aiohttp.ClientSession._request = checked_request

@@ -220,7 +220,7 @@ _FRONTEND_ASSETS = {
     "icon.svg": ("image/svg+xml", "icon.svg"),
     **{name: ("text/javascript; charset=utf-8", name) for name in (
         "app.js", "core.js", "charts.js", "live.js", "pages-overview.js", "pages-tools.js", "pages-assessments.js",
-        "pages-results.js", "pages-events.js", "pages-system.js")},
+        "pages-results.js", "pages-events.js", "pages-system.js", "preview.js")},
 }
 
 

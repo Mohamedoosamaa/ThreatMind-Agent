@@ -61,6 +61,12 @@ def redact_headers(headers):
     return result
 
 
+def forget_cookies(jar) -> None:
+    """Cookies of a page are reported, but never kept or sent back."""
+    from http.cookiejar import DefaultCookiePolicy
+    jar.set_policy(DefaultCookiePolicy(allowed_domains=()))
+
+
 def cookie_metadata(cookie_header):
     """Return attributes only; never persist cookie values."""
     cookies = []
@@ -144,6 +150,7 @@ class RequestsScanner(WebScanner):
             self.validate_target(self.target)
             import requests
             with requests.Session() as session:
+                forget_cookies(session.cookies)
                 session.headers.update({"User-Agent": "TreatMind-Security-Assessment/0.1 (authorized)"})
                 head = session.request("HEAD", self.target.identifier, timeout=self.timeout, allow_redirects=False, verify=True)
                 response, chain, blocked, unfollowed, body = self._fetch(session, "GET")
@@ -166,6 +173,7 @@ class HTTPXScanner(WebScanner):
             self.validate_target(self.target)
             import httpx
             with httpx.Client(timeout=httpx.Timeout(self.timeout),verify=True,follow_redirects=False,headers={"User-Agent":"TreatMind-Security-Assessment/0.1"}) as client:
+                forget_cookies(client.cookies.jar)
                 head=client.head(self.target.identifier)
                 url,chain,blocked,unfollowed=self.target.identifier,[],None,None
                 for _ in range(self.max_redirects+1):
@@ -191,7 +199,7 @@ class AiohttpScanner(WebScanner):
         import aiohttp
         connector = aiohttp.TCPConnector(ssl=True, limit=self.concurrency)
         timeout = aiohttp.ClientTimeout(total=self.timeout)
-        async with aiohttp.ClientSession(connector=connector, timeout=timeout, auto_decompress=True, headers={"User-Agent": "TreatMind-Security-Assessment/0.1"}) as session:
+        async with aiohttp.ClientSession(connector=connector, timeout=timeout, auto_decompress=True, cookie_jar=aiohttp.DummyCookieJar(), headers={"User-Agent": "TreatMind-Security-Assessment/0.1"}) as session:
             semaphore=asyncio.Semaphore(self.concurrency)
             async def probe(method):
                 url,chain=self.target.identifier,[]
@@ -337,6 +345,7 @@ class PlaywrightScanner(WebScanner):
             from playwright.sync_api import sync_playwright
             code=self.page_code!="off"; stopped=[]; sent=[]; console=[]; page_errors=[]
             with requests.Session() as session:
+                forget_cookies(session.cookies)
                 session.trust_env=False; session.headers.update({"User-Agent":"TreatMind-Security-Assessment/0.1 (authorized)"})
                 address,response,content,chain,unfollowed=self._document(session)
                 metadata,findings=inspect_response(self.target,response,chain,None,"",unfollowed)

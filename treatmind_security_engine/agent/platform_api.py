@@ -266,7 +266,8 @@ class PlatformAPI:
             items.append({"target_type": name, "label": label, "identifier_example": identifier, "scope_example": scope,
                           "evidence_file": needs_file, "available": reason is None, "reason": reason, "ready_tools": ready,
                           "total_tools": len(supporting)})
-        return {"items": items, "evidence_directory_configured": bool(controller and controller.evidence_root)}
+        return {"items": items, "evidence_directory_configured": bool(controller and controller.evidence_root),
+                "preview_available": controller is not None and self.platform.rules is not None}
 
     def _get_evidence_files(self, rest, values):
         _end(rest), Query(values, ())

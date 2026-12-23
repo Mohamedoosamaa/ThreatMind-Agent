@@ -1,5 +1,5 @@
 // Tool registry and tool details.
-import { action, append, badge, count, duration, empty, facts, fill, get, h, json, panel, post, region, search, select, sentence, statusText, TEAMS, table, targetType, tile, time, toast, assessmentLink, toolLink } from "./core.js";
+import { action, append, badge, closeDrawer, count, duration, empty, facts, fill, get, h, json, openDrawer, panel, post, region, search, select, sentence, statusText, TEAMS, table, targetType, tile, time, toast, assessmentLink, toolLink } from "./core.js";
 
 const NETWORK = { none: "None. It works on local data only", target: "Contacts the assessed target", external_service: "Contacts an external service" };
 const optionsFrom = (items, key) => [["", "All"], ...[...new Set(items.map((item) => item[key]))].sort().map((value) => [value, key === "category" || key === "type" ? value : statusText(value)])];
@@ -61,14 +61,14 @@ export function toolPage(page, toolId) {
   const main = region(() => get("/api/v1/tools/" + encodeURIComponent(toolId)), (tool) => {
     page.title(tool.name);
     const testable = ["READY", "DISABLED"].includes(tool.readiness_status) && tool.verification_permitted && !tool.verifying;
-    page.actions(action(tool.verifying ? "Test " + statusText(tool.verifying).toLowerCase() : "Run controlled test", async () => { await post(`/api/v1/tools/${encodeURIComponent(toolId)}/verify`); toast("The test was queued."); }, { class: "button primary", disabled: !testable }));
+    page.actions(action(tool.verifying ? "Test " + statusText(tool.verifying).toLowerCase() : "Run controlled test", () => askForTest(tool), { class: "button primary", disabled: !testable }));
     const requirement = { package: "Python package", program: "Program", setting: "Setting", credential: "Credential", privilege: "Privilege" };
     const latest = tool.verifications[0];
     return [h("p", {}, tool.description),
-      h("div", { class: "tiles" }, tile("Installation", badge(tool.installation_status)), tile("Registration", badge(tool.registration_status)), tile("Configuration", badge(tool.configuration_status)), tile("Execution policy", tool.policy_status === "ENABLED" ? badge("ENABLED") : badge("DISABLED")),
+      h("div", { class: "tiles" }, tile("Installation", badge(tool.installation_status)), tile("Registration", badge(tool.registration_status)), tile("Configuration", badge(tool.configuration_status)), tile("Permission", tool.policy_status === "ENABLED" ? permissionBadge(tool) : badge("DISABLED")),
         tile("Readiness", badge(tool.readiness_status)), tile("Controlled test", badge(tool.operational_status)), tile("Now", badge(tool.execution_status))),
       h("div", { class: "columns" },
-        panel("Status", "", h("ul", { class: "list" }, h("li", {}, h("h3", {}, "Readiness"), h("p", { class: "muted" }, tool.readiness_reason)), h("li", {}, h("h3", {}, "Controlled test"), h("p", { class: "muted" }, tool.operational_reason)),
+        panel("Status", "", h("ul", { class: "list" }, h("li", {}, h("h3", {}, "Readiness"), h("p", { class: "muted" }, tool.readiness_reason)), h("li", {}, h("h3", {}, "What limits it"), h("p", { class: "muted" }, tool.permission.limit_text)), h("li", {}, h("h3", {}, "Controlled test"), h("p", { class: "muted" }, tool.operational_reason)),
           tool.running_in && h("li", {}, "Running now in ", assessmentLink(tool.running_in), "."), !testable && !tool.verifying && tool.verification_external && h("li", { class: "muted" }, "This tool's test contacts an external service, which this server does not allow."))),
         panel("About", "", facts([["Identifier", h("code", {}, tool.tool_id)], ["Team", TEAMS[tool.team]], ["Category", tool.category], ["Type", tool.type], ["Version", tool.version || "Not reported"], ["Operations", tool.operations.map(sentence).join(", ")],
           ["Target types", tool.target_types.map(targetType).join(", ")], ["Network use", NETWORK[tool.network_access] || tool.network_access], ["Time limit", duration(tool.timeout_seconds)], ["Risk class", sentence(tool.safety)], ["Runs on", tool.platforms.map((item) => ({ linux: "Linux", darwin: "macOS", win32: "Windows" })[item] || item).join(", ")], tool.notes && ["Notes", tool.notes]])),
@@ -86,6 +86,23 @@ export function toolPage(page, toolId) {
   page.live((event) => (!event || event.tool_id === toolId) && main.refresh(), 500);
   return main.refresh();
 }
+const PERMISSION = { run: ["Runs by itself", "good"], ask: ["Asks each time", "info"], consent: ["Needs consent", "info"], acknowledge: ["Asks for each address", "info"], refused: ["Refused", "bad"] };
+const permissionBadge = (tool) => tool.permission.standing_approval ? badgeText("Approved in advance", "good") : badgeText(...PERMISSION[tool.permission.answer]);
+
+/** Queue a controlled test. A tool that needs an answer shows the question first. */
+async function askForTest(tool) {
+  const path = `/api/v1/tools/${encodeURIComponent(tool.tool_id)}/verify`, latest = tool.verifications[0]?.needs || {};
+  if (tool.permission.answer === "run" || tool.permission.standing_approval) { await post(path); toast("The test was queued."); return; }
+  const consents = latest.consents || [], agree = h("input", { type: "checkbox" }), message = h("div");
+  const start = h("button", { class: "button primary", type: "button", onclick: async () => {
+    if (!agree.checked) { fill(message, h("p", { class: "notice warn" }, "Tick the box first.")); return; }
+    try { await post(path, { approve: true, consents }); toast("The test was queued."); closeDrawer(); }
+    catch (error) { fill(message, h("p", { class: "notice bad", role: "alert" }, error.message)); }
+  } }, "Run the test once");
+  openDrawer("Test " + tool.name, h("p", {}, tool.permission.text), h("p", { class: "muted" }, tool.verification_external ? "The test contacts an outside service." : "The test uses built-in sample data on this machine."),
+    consents.length ? h("p", {}, "It sends data to: " + consents.join(", ") + ".") : null, tool.permission.answer === "consent" && !consents.length ? h("p", { class: "muted" }, "If a recipient needs consent, the test is skipped and names it. Start it again to consent.") : null,
+    h("label", { class: "check" }, agree, h("span", {}, consents.length ? "I approve this one test and consent to these recipients." : "I approve this one test.")), message, start);
+}
 const badgeText = (text, tone) => h("span", { class: "badge " + tone }, text);
 
 export function settingsPage(page) {
@@ -97,9 +114,13 @@ export function settingsPage(page) {
           ["Evidence directory", data.runtime.evidence_directory ? h("code", {}, data.runtime.evidence_directory) : "Not configured (--evidence-directory)"], ["Report directory", data.runtime.report_directory ? h("code", {}, data.runtime.report_directory) : "Not configured"], ["Tests that contact external services", data.runtime.external_verification ? "Allowed" : "Not allowed"]])),
         panel("Event log", "", facts([["Stored events", data.events.count.toLocaleString()], ["Keep for", count(data.events.retention_days, "day")], ["Keep at most", data.events.maximum_events.toLocaleString() + " events"]])),
         panel("Planner", "", facts([["Provider", data.planner.provider === "none" ? "None (rule-based)" : data.planner.provider], ["Model", data.planner.model || "—"], ["Problem", data.planner.error || "None"]]))),
+      data.policy.rules ? h("section", { class: "stack" }, h("div", {}, h("h2", {}, "Rules"), h("p", { class: "muted" }, "Every tool is offered. What an operation does decides whether it runs by itself, asks, or needs consent. Entries in advance are set when the server starts.")),
+        h("div", { class: "columns" }, panel("Allowed in advance", "", facts([["Approvals", data.policy.rules.standing_approvals.join(", ") || "None"], ["Consents", data.policy.rules.standing_consents.join(", ") || "None"], ["Own services", data.policy.rules.own_services.join(", ") || "None"]])),
+          panel("Audit records", "Tamper-evident, not tamper-proof.", facts([["Records", data.policy.rules.audit_records ?? "Not available"], ["Checkpoint file", data.policy.rules.checkpoint_file ? h("code", {}, data.policy.rules.checkpoint_file) : "Off (TREATMIND_AUDIT_CHECKPOINT_FILE)"]]),
+            data.policy.rules.checkpoint_file && h("p", { class: "muted small" }, "TreatMind uploads nothing. If this file is in a synchronized or network folder, your system may send it on.")))) :
       h("section", { class: "stack" }, h("div", {}, h("h2", {}, "Execution policy"), h("p", { class: "muted" }, "Only allowed operations can run in an assessment. To allow one more, restart with --enable-operation tool.operation.")),
         h("div", { class: "columns" }, panel(`Allowed (${data.policy.enabled_operations.length})`, "", operations(data.policy.enabled_operations)), panel(`Off (${data.policy.disabled_operations.length})`, "", operations(data.policy.disabled_operations)))),
-      h("section", { class: "stack" }, h("div", {}, h("h2", {}, "Tool settings"), h("p", { class: "muted" }, `${missing.length} required settings are missing. Tools that need them stay off until they are set.`)),
+      h("section", { class: "stack" }, h("div", {}, h("h2", {}, "Tool settings"), h("p", { class: "muted" }, `${missing.length} required settings are missing. Tools that need them stay off until they are set. Credentials shorter than 8 characters are not recognized in outgoing requests.`)),
         table([{ label: "Variable", value: (item) => h("code", {}, item.name) }, { label: "Kind", value: (item) => sentence(item.kind) }, { label: "Needed by", value: (item) => item.tools.join(", ") }, { label: "Required", value: (item) => item.required ? "Yes" : "No" },
           { label: "State", value: (item) => item.present ? badgeText("Set", "good") : item.required ? badgeText("Missing", "warn") : badgeText("Default in use", "") }], data.environment, "Tool settings"))];
   });

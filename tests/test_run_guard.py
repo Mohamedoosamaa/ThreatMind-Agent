@@ -67,6 +67,23 @@ def test_a_sign_in_or_key_in_a_permitted_request_is_stopped(attempt, site):
 
 
 @linux
+def test_a_cookie_that_aiohttp_would_add_itself_is_stopped(site):
+    pytest.importorskip("aiohttp")
+    code = """
+import aiohttp, asyncio
+limit(requests=(('GET', base + '/a'), ('GET', base + '/b')), maximum_requests=2)
+async def main():
+    async with aiohttp.ClientSession(cookie_jar=aiohttp.CookieJar(unsafe=True)) as session:
+        async with session.get(base + '/a', allow_redirects=False):
+            pass
+        async with session.get(base + '/b', allow_redirects=False):
+            pass
+print(json.dumps(attempt(lambda: asyncio.run(main()))))
+"""
+    assert isolated(code, site) == "stopped" and site.seen == [("own", "GET", "/a")] and site.signed == []
+
+
+@linux
 @pytest.mark.parametrize("attempt", [
     "socket.create_connection(('127.0.0.9', port), 1)", "socket.socket(socket.AF_INET, socket.SOCK_DGRAM).sendto(b'x', ('127.0.0.1', 53))",
     "socket.getaddrinfo('other.example', 80)", "socket.socket(socket.AF_UNIX).connect('/run/some.sock')", "subprocess.run(['/bin/true'])", "os.system('true')",

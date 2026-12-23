@@ -382,13 +382,7 @@ def _describe_dns(draft: _Draft, tool_id: str, target, environment) -> None:
         draft.recipients.append(Recipient(server.replace(" ", "-"), (f"{target.identifier} (6 queries)",), "dns",
                                           ("DNS server of this machine's settings. The target itself is not contacted. " + settings.note).strip()))
 
-    def build(resolve) -> RunLimits:
-        try:
-            servers = name_resolution._servers(name_resolution.RESOLV_CONF)
-        except OSError:
-            servers = ()
-        return RunLimits(draft.limit, addresses=tuple((server, 53) for server in servers), libraries=())
-    draft.build = build
+    draft.build = lambda resolve: RunLimits(draft.limit, addresses=name_resolution.query_addresses(), libraries=())
 
 
 def _describe_pip_audit(draft: _Draft, tool_id: str, target, environment) -> None:

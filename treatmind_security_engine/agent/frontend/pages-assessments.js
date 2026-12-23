@@ -3,6 +3,25 @@ import { action, append, badge, bytes, count, duration, empty, facts, fill, get,
 import { severityBars } from "./charts.js";
 import { assessmentTable } from "./pages-overview.js";
 import { openFinding, openEvidence } from "./pages-results.js";
+import { previewView } from "./preview.js";
+
+/** Settings that make some tools do more than usual. All of them lead to a question in the preview. */
+function optionFields(type) {
+  const checkbox = (label, note) => { const input = h("input", { type: "checkbox" }); return [h("label", { class: "check" }, input, h("span", {}, label, note && h("small", { class: "muted", style: { display: "block" } }, note))), input]; };
+  if (type === "web") {
+    const [redirects, follow] = checkbox("Follow redirects", "Up to 5, only to the same scheme, host and port.");
+    const [isolated, environment] = checkbox("The target is an isolated test environment", "Needed before a page's code may change data.");
+    let code = "off";
+    const pageCode = select("Page code in the browser check", [["off", "Off"], ["read", "On, only GET and HEAD to the same address"], ["change", "On, also POST, PUT, PATCH and DELETE"]], (value) => { code = value; }, code);
+    return { node: [redirects, pageCode.node, isolated], values: () => (follow.checked || code !== "off" ? { web: { follow_redirects: follow.checked, page_code: code, isolated_test_environment: environment.checked } } : null) };
+  }
+  if (["network", "ip", "linux", "windows"].includes(type)) {
+    let profile = "";
+    const field = select("Nmap scan", [["", "Default"], ["discovery", "Find hosts only"], ["connect", "Common ports, without version detection"], ["safe", "Common ports with version detection"], ["full_safe", "All ports with version detection"]], (value) => { profile = value; }, "");
+    return { node: [field.node], values: () => (profile ? { nmap: { profile } } : null) };
+  }
+  return null;
+}
 
 export function assessmentsPage(page) {
   const filters = { state: "", target_type: "", search: "", offset: 0, ...page.query };
@@ -28,7 +47,7 @@ export async function newAssessmentPage(page) {
   if (!available.length) { page.root.append(empty("Assessments can't be started here", blocked[0]?.reason || "")); return; }
   const start = available.find((item) => item.target_type === page.query.type) || available[0];
   const dynamic = h("div", { class: "form" }), message = h("div");
-  let current, identifier, scope;
+  let current, identifier, scope, options;
   const type = select("Target type", available.map((item) => [item.target_type, item.label]), (value) => draw(available.find((item) => item.target_type === value)), start.target_type);
   function draw(item) {
     current = item;
@@ -44,23 +63,43 @@ export async function newAssessmentPage(page) {
       if (item.target_type === "host") { identifier.value = "localhost"; scope.value = "localhost"; }
       fill(dynamic, h("div", { class: "field" }, h("label", { for: "identifier" }, "Target"), identifier), h("div", { class: "field" }, h("label", { for: "scope" }, "Authorized scope"), scope, h("small", {}, "One entry per line. A target outside this scope is refused.")));
     }
+    options = types.preview_available ? optionFields(item.target_type) : null;
+    if (options) append(dynamic, h("details", { class: "table-view" }, h("summary", {}, "Options"), h("div", { class: "stack" }, options.node)));
     append(dynamic, h("p", { class: "muted small" }, `Ready tools for this target: ${item.ready_tools.join(", ")}.`));
   }
   draw(start);
   const objective = h("textarea", { id: "objective", required: true, maxlength: "2000", placeholder: "For example: check this sign-in log for attacks" });
-  const confirm = h("input", { type: "checkbox", id: "confirm", required: true }), submit = h("button", { class: "button primary", type: "submit" }, "Start assessment");
+  const confirm = h("input", { type: "checkbox", id: "confirm", required: true }), submit = h("button", { class: "button primary", type: "submit" }, types.preview_available ? "Show what will run" : "Start assessment");
+  const shown = h("div", { class: "form preview" });
+  const begin = (result) => { location.hash = "#/assessments/" + encodeURIComponent(result.assessment_id); };
+  // A changed form empties the preview, because its answers belong to exactly what was shown.
+  async function showPreview(request) {
+    const view = previewView(await post("/api/v1/assessments/preview", request)), failure = h("div");
+    const start = h("button", { class: "button primary", type: "button", onclick: async () => {
+      start.disabled = true;
+      fill(failure);
+      try { begin(await post("/api/v1/assessments", { ...request, ...view.answers() })); }
+      catch (error) { fill(failure, problem(error)); start.disabled = false; }
+    } }, "Start assessment");
+    fill(shown, view.node, failure, h("div", { class: "row" }, start));
+    shown.scrollIntoView({ block: "start" });
+  }
   page.root.append(h("form", { class: "form", onsubmit: async (event) => {
     event.preventDefault();
     submit.disabled = true;
     fill(message);
     try {
       const target = identifier.value.trim();
-      const result = await post("/api/v1/assessments", { target_type: current.target_type, identifier: target, objective: objective.value.trim(),
-        authorized_scope: scope ? scope.value.split("\n").map((line) => line.trim()).filter(Boolean) : [target] });
-      location.hash = "#/assessments/" + encodeURIComponent(result.assessment_id);
+      const request = { target_type: current.target_type, identifier: target, objective: objective.value.trim(),
+        authorized_scope: scope ? scope.value.split("\n").map((line) => line.trim()).filter(Boolean) : [target] };
+      const chosen = options?.values();
+      if (chosen) request.options = chosen;
+      if (types.preview_available) { await showPreview(request); submit.disabled = false; return; }
+      begin(await post("/api/v1/assessments", request));
     } catch (error) { fill(message, problem(error)); submit.disabled = false; }
-  } }, type.node, dynamic, h("div", { class: "field" }, h("label", { for: "objective" }, "Objective"), objective),
+  }, oninput: () => shown.childElementCount && fill(shown) }, type.node, dynamic, h("div", { class: "field" }, h("label", { for: "objective" }, "Objective"), objective),
   h("label", { class: "check" }, confirm, h("span", {}, "I am authorized to assess this target.")), message, h("div", { class: "row" }, submit, h("a", { class: "button quiet", href: "#/assessments" }, "Cancel"))),
+  shown,
   blocked.length ? h("details", { class: "table-view" }, h("summary", {}, `Target types that are not available (${blocked.length})`), h("table", {}, h("tbody", {}, blocked.map((item) => h("tr", {}, h("th", { scope: "row" }, item.label), h("td", {}, item.reason)))))) : "");
 }
 
@@ -74,11 +113,13 @@ export function assessmentPage(page, id, renderTimeline) {
       location.assign(path + "/reports/" + format);
     }, { disabled: !data.can_report || format in data.unavailable_formats, title: data.unavailable_formats[format], "aria-label": `Create ${format.toUpperCase()} report` });
     page.actions(data.can_cancel && action("Cancel assessment", async () => { await post(path + "/cancel"); toast("Cancellation requested. The tool that is running now finishes first."); }));
+    const unanswered = data.decisions.filter((item) => ["approval_required", "consent_required", "acknowledgement_required", "audit_missing"].includes(item.reason_code));
     const missed = (data.coverage?.items || []).filter((item) => item.status !== "PLANNED" || (item.execution && item.execution !== "COMPLETED"));
     return [
       data.failure_message && h("div", { class: "notice bad" }, h("strong", {}, "The assessment failed. "), data.failure_message, " The steps below show where it stopped."),
       h("div", { class: "tiles" }, tile("State", badge(data.state)), tile("Steps", data.steps_total ? [data.steps_finished, h("small", {}, ` of ${data.steps_total}`)] : "—"), tile("Findings", data.finding_count), tile("Highest risk", data.risk_score === null ? "No data" : [Math.round(data.risk_score), h("small", {}, " of 100")]), tile("Evidence", count(data.evidence_count, "record")),
         tile("Duration", data.started_at ? duration((new Date(data.ended_at || Date.now()) - new Date(data.started_at)) / 1000) : "—")),
+      unanswered.length > 0 && h("div", { class: "notice warn" }, `${count(unanswered.length, "tool")} left out, because nobody approved or consented: ${unanswered.map((item) => item.tool_id).join(", ")}. This assessment does not cover them.`),
       data.state === "CANCELLING" && h("div", { class: "notice warn" }, "Cancelling. The tool that is running now finishes first, then the assessment stops."),
       data.state === "RUNNING" && h("progress", { max: data.steps_total || 1, value: data.steps_finished, "aria-label": "Assessment progress" }),
       h("div", { class: "columns" },

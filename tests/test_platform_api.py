@@ -36,14 +36,16 @@ TOKEN = "t" * 40
 
 
 @contextmanager
-def dashboard(tmp_path, *, read_only=False, operations=None, **options):
+def dashboard(tmp_path, *, read_only=False, operations=None, rules=None, **options):
     evidence = tmp_path / "evidence"
     evidence.mkdir(exist_ok=True)
     (evidence / "auth.log").write_text(fixtures.AUTH_LOG)
     path = tmp_path / "platform.db"
     repository = SQLiteAssessmentRepository(path, local_filesystem_confirmed=True)
     registry = build_platform_tool_registry(ToolAvailabilityInspector(platform_probes(), cache_ttl_seconds=30.0))
-    policy = ExecutionPolicyConfig(platform_safe_execution_operations() if operations is None else operations)
+    # ``rules`` as in the real program: every tool is offered and the operation rules decide.
+    policy = (ExecutionPolicyConfig((), operation_rules=rules) if rules is not None else
+              ExecutionPolicyConfig(platform_safe_execution_operations() if operations is None else operations))
     controller = None
     if not read_only:
         runtime = AgentRuntime(AssessmentLifecycleManager(EventBus(repository)), DeterministicPlanner(registry, execution_policy=policy),
