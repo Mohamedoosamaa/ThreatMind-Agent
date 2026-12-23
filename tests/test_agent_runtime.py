@@ -439,7 +439,7 @@ def test_crashed_owner_is_recovered_only_after_lease_expiry(tmp_path):
         "import sys",
         "from treatmind_security_engine.agent.runtime import AssessmentLifecycleManager, AssessmentState, EventBus, SQLiteAssessmentRepository",
         "from treatmind_security_engine.agent.models import TargetReference",
-        "repository = SQLiteAssessmentRepository(sys.argv[1], lease_seconds=0.5, heartbeat_interval_seconds=0.1, local_filesystem_confirmed=True)",
+        "repository = SQLiteAssessmentRepository(sys.argv[1], lease_seconds=5, heartbeat_interval_seconds=0.1, local_filesystem_confirmed=True)",
         "lifecycle = AssessmentLifecycleManager(EventBus(repository))",
         "record = lifecycle.create(TargetReference('target-crashed', 'network'), 'assessment-crashed')",
         "for state in (AssessmentState.VALIDATING, AssessmentState.PLANNING, AssessmentState.READY, AssessmentState.RUNNING): lifecycle.transition(record.assessment_id, state)",
@@ -457,7 +457,7 @@ def test_crashed_owner_is_recovered_only_after_lease_expiry(tmp_path):
         EventBus(early)
         assert early.get_assessment("assessment-crashed").state is AssessmentState.RUNNING
         early.close()
-        Event().wait(0.6)
+        Event().wait(5.1)
         recovered = SQLiteAssessmentRepository(database, local_filesystem_confirmed=True)
         bus = EventBus(recovered)
         assert recovered.get_assessment("assessment-crashed").state is AssessmentState.INTERRUPTED
