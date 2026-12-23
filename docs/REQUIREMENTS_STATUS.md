@@ -66,7 +66,7 @@ testing, and documentation. The work already done in those areas may need change
 
 **Installation**
 
-14. Lock files exist only for Python 3.13 on 64-bit Intel and AMD processors. Kali now ships Python 3.14, where pip chooses the versions without hashes, `ropper` is not offered, and PyShark 0.6 does not work.
+14. Lock files exist only for Python 3.13 on 64-bit Intel and AMD processors. Kali now ships Python 3.14, where pip chooses the versions without hashes, `ropper` is not offered, and PyShark 0.6 does not work. On Windows Server, Checkov installs but its controlled run fails with status 2; the cause is not known.
 
 **Platform**
 

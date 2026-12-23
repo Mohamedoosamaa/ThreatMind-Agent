@@ -37,7 +37,7 @@ From the CI jobs that install everything and run each controlled test on sample 
 |---|---|---|---|
 | Ubuntu 24.04, GitHub runner, normal user | 3.13 | 38 | Nmap, TShark, Suricata and Lynis were not installed; outside services |
 | Kali Rolling, container, administrator | 3.14.11 | 38 | PyShark (does not work with Python 3.14); Nmap (its program did not start in the container, cause not confirmed); `ropper` and `netifaces` not installed; outside services |
-| Windows Server, GitHub runner | 3.13 | 33 | Suricata, Lynis, `mitmproxy` and `pwntools` are not offered on Windows; Nmap, TShark and `netifaces` were not installed; Selenium; DNS; outside services |
+| Windows Server, GitHub runner | 3.13 | 34 | **Checkov ends with status 2, cause unknown**; Suricata, Lynis, `mitmproxy` and `pwntools` are not offered on Windows; Nmap, TShark and `netifaces` were not installed; the sample DNS test does not exist there; outside services |
 
 **Windows Server is not Windows 11, and a Kali container is not a Kali machine.** Run `tools/install_dependencies.py --verify` there.
 
