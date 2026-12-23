@@ -1,11 +1,14 @@
 # Dependency management: audit and revised plan
 
-Revision 4, 23 December 2026. **Status: waiting for approval. Nothing is implemented. No dependency was installed and no system setting was changed.**
+Revision 4.1, 23 December 2026. **Status: waiting for approval. Nothing is implemented. No dependency was installed and no system setting was changed.**
 
 "Measured" means observed in a closed test network. "Trial" means a throwaway script outside the repository that showed whether a control can work. **A trial is not an
 implementation.** Until a control exists in TreatMind and passes its tests on a system, it counts as not verified there.
 
-**What changed since revision 3**
+**Revision 4.1** adds two clarifications to revision 4 and changes nothing else: which credential may go where, with Shodan's key in the address (section 9), and what the audit chain can and cannot show, with an optional
+checkpoint outside the database (section 12).
+
+**What changed between revisions 3 and 4**
 
 | Topic | Change |
 |---|---|
@@ -261,14 +264,65 @@ The real provider code ran against a stand-in server on this machine, with marke
 
 | Weakness | Evidence | Fix in this plan |
 |---|---|---|
-| The filter for secrets in the objective misses common keys | `sk-ant-…`, GitHub and AWS keys and "my secret is …" were accepted; `password: …`, `Bearer …` and private keys were refused | Known key formats are refused. In addition, the values of all configured credentials are compared with every outgoing request, event, report and log line, and a match stops it |
+| The filter for secrets in the objective misses common keys | `sk-ant-…`, GitHub and AWS keys and "my secret is …" were accepted; `password: …`, `Bearer …` and private keys were refused | Known key formats are refused. In addition, the values of all configured credentials are searched for in every outgoing request, event, report and log line. A match **outside the credential's own sign-in field** stops it, see below |
 | The scope is not filtered at all before it goes to the provider | `https://user:password@host` and a token as a scope entry were accepted | The same filter for scope, target and file names |
 | SovereignEG receives OpenAI account identifiers | Captured | These headers are removed |
 
 One more fact: the vendor library sends the key to the address in `ANTHROPIC_BASE_URL` if that is set. The preview will show the real address, and an address other than the vendor's needs its own consent.
 
-**Rule for all credentials:** a key goes only to its own service, only in the way that this service defines for signing in, and never into prompts, objectives, scope, plans, events, audit records, evidence, reports or logs. A new test runs every
-provider and service adapter with marked keys and searches all of these places. A filter can miss a secret in an unknown format that a person types into free text; the form will say "Do not enter passwords or keys here".
+## Credentials: where each one may go
+
+**Rule:** a credential may appear only in the sign-in field of the service it belongs to. Everywhere else it is forbidden: other addresses, other fields, prompts, objectives, scope, plans, evidence, events, audit records, reports, exceptions, logs and
+diagnostic output.
+
+| Credential | Only recipient | Only field |
+|---|---|---|
+| `SHODAN_API_KEY` | `api.shodan.io` | Address parameter `key`. **The only credential allowed in an address**, because Shodan requires it |
+| `CENSYS_API_ID`, `CENSYS_API_SECRET` | `search.censys.io` | Basic sign-in in the header `Authorization` |
+| `TREATMIND_VIRUSTOTAL_API_KEY` | `www.virustotal.com` | Header `x-apikey` |
+| `TREATMIND_ABUSEIPDB_API_KEY` | `api.abuseipdb.com` | Header `Key` |
+| `TREATMIND_MISP_API_KEY` | The host in `TREATMIND_MISP_URL` | Header `Authorization` |
+| `TREATMIND_ELASTIC_API_KEY` | The host in `TREATMIND_ELASTIC_URL` | Header `Authorization: ApiKey` |
+| `TREATMIND_SPLUNK_API_KEY` | The host in `TREATMIND_SPLUNK_URL` | Header `Authorization: Bearer` |
+| Anthropic credentials | `api.anthropic.com`; another address in `ANTHROPIC_BASE_URL` needs its own consent | Header `Authorization` or `x-api-key`, as the vendor's library sets it |
+| `SOVEREIGNEG_API_KEY` | `backend.sovereigneg.com` | Header `Authorization: Bearer` |
+| Token for an API test | The approved scheme, host and port | Header `Authorization: Bearer` |
+| `TREATMIND_LDAP_USERNAME`, `TREATMIND_LDAP_PASSWORD` | The host in `TREATMIND_LDAP_URL` | The LDAP sign-in |
+| Dashboard token | This machine | Header `Authorization: Bearer`, or the login form |
+| Test tokens and keys for the JWT, JOSE and password-hash tools | **Nobody** | None. They stay in the process |
+
+A credential that is not in this table is not sent. A new service needs a reviewed row first.
+
+**Detection does not block a proper sign-in.** The check looks at the finished request, just before it is sent, and asks two questions for each configured credential:
+
+1. Is it in the field of its own row, going to the recipient of the same row, over an encrypted connection (or on this machine)? **Allowed.**
+2. Is it anywhere else, in plain, address-encoded or Base64 form? **The request is stopped**, and the audit record names the credential's variable, never its value.
+
+So the VirusTotal key in `x-apikey` to `www.virustotal.com` passes. The same key in a prompt, in Shodan's address or in a header to another host does not. A redirect that would carry a credential to another host is not followed. Because the connection must be encrypted, an LDAP sign-in needs `ldaps://`, and a token for an API test needs
+`https://`, unless the server is on this machine. Credentials shorter than 8 characters are not compared, because they would match ordinary text; the settings page says so.
+
+The search for *unknown* secrets, which works with patterns, applies to text from people: objective, scope, target and file names. It never looks at sign-in fields.
+
+## Shodan: a key in the address
+
+Shodan accepts its key only as an address parameter in the library that TreatMind uses. Addresses are easily logged, so this was tested with a marked key and a stand-in server:
+
+| Place | Today | Protection in this plan |
+|---|---|---|
+| Connection to Shodan | Encrypted. The address is not visible on the way | Only `https://api.shodan.io`. The library also obeys `SHODAN_API_URL`; if it is set to something else, the operation does not run |
+| Proxy log | A normal proxy sees only the host name. **A proxy that opens encrypted connections sees and may log the key** | The preview names the proxy and says this. It needs its own consent. TreatMind does not accept a proxy certificate that the system does not already trust |
+| Application log | **Leaks.** At debug level the HTTP library writes the full address with the key | A filter on the loggers of the HTTP and provider libraries replaces every configured credential before a line is written. It is active in dashboard, CLI and library use |
+| Error message | **Leaks.** If the service repeats the key in an error, it ends up in TreatMind's result, and from there in reports | The operation returns a fixed text and a reason code, never the service's own text |
+| Exceptions and tracebacks | **Leaks in the traceback** of the library when the connection fails or the service repeats the key. TreatMind's message for a failed connection is clean | The original exception is dropped inside the tool's own process, and only the reason code leaves it |
+| Redirect | The library follows redirects | Not followed |
+| Evidence, events, audit, reports | The address is not stored. The error text above can be | Addresses are stored without parameters. The credential check runs before each write |
+| Diagnostic output | Not looked at today | The check covers health, settings, `--output` files and the measurement script. System call recordings of this tool are deleted after evaluation |
+| Crash dump, or a person who can read the process memory | Not protected | **Not protected.** Stated as a risk |
+
+Anyone who needs a stronger guarantee should not use Shodan through a proxy that opens encrypted connections, and should use a separate key that can be replaced.
+
+A new test runs every provider and service with marked credentials and searches all places of this section, with debug logging on, with errors that repeat the key, and with failed connections. A secret in an unknown format that a person types into free text can still
+pass; the form will say "Do not enter passwords or keys here".
 
 # 10 Local tools
 
@@ -317,8 +371,37 @@ They read files that may be hostile. Where the kernel limit or the separate proc
 
 After a crash, a start without an end is closed as "outcome unknown" at the next start.
 
-**Durable means:** the record is written to disk before the step continues (SQLite `synchronous=FULL`) and read back. It has its own table that the 30-day cleanup never touches. The database refuses changes and deletions, and each record contains the hash of the one before, so that a
-gap or a change is noticed. A person with full access to the file can still replace it; the chain shows it only if an older copy exists.
+**Durable means:** the record is written to disk before the step continues (SQLite `synchronous=FULL`) and read back. It has its own table that the 30-day cleanup never touches. The database refuses changes and deletions of records through normal access.
+
+## What the chain can and cannot show
+
+Each record contains the hash of the one before. This makes the log **tamper-evident, not tamper-proof**:
+
+| Event | Noticed? |
+|---|---|
+| One record is changed, removed or inserted | Yes, when the chain is checked |
+| Records are cut off at the end | **Not by the chain alone.** A checkpoint shows it |
+| **Someone with full access to the file replaces the whole database and calculates a new chain** | **Not by the chain alone.** The new chain is valid in itself. A checkpoint from before shows it |
+| The same person also replaces the checkpoint | **No** |
+
+TreatMind and its documents will never call the audit log tamper-proof, unchangeable or proof against an administrator.
+
+## Optional checkpoint outside the database
+
+Off by default. A checkpoint is a small text file with: a random ID of the database, the number of records, the hash of the last one, the time, and TreatMind's version. It contains no target, no finding and no credential.
+
+| Way | How |
+|---|---|
+| By hand | `treatmind-audit checkpoint --output FILE`. The owner keeps the file elsewhere: another machine, a USB drive, a printout, a password manager |
+| Automatic, on this machine | The owner names a file in `TREATMIND_AUDIT_CHECKPOINT_FILE`. A line is added after each assessment. It helps only if other people cannot change that place |
+| Backup | `treatmind-audit backup --output FILE` makes a complete, checked copy. It contains the audit records, targets included, and should be kept accordingly |
+| Check | `treatmind-audit verify --checkpoint FILE` or `--backup FILE`. The answer is one of: matches · records changed · records missing · **another database** · chain broken |
+
+- A checkpoint can carry a check code made with a key file of the owner (`--key-file`). Someone who does not have the key cannot make a matching checkpoint. The key is never stored with the database.
+- A checkpoint covers only what was written before it. Changes after the last one are not noticed until the next.
+- If an automatic checkpoint cannot be written, system health shows "degraded". Operations are not stopped, because the audit record itself exists.
+- **Nothing is uploaded.** TreatMind contacts no time stamp service, cloud storage or other server for this. If the owner names a file in a network folder or a synchronized folder, their system may send it on; the settings page says so. Any later upload function would be an outside
+  service under section 9, with explicit configuration and consent, and a new decision for you.
 
 | Entry point | Destination | If none is available |
 |---|---|---|
@@ -441,11 +524,12 @@ top of the repository.
 | `dependencies/__init__.py`, `dependencies/environment.py`, `dependencies/compatibility.py`, `dependencies/planner.py`, `dependencies/installer.py`, `dependencies/verification.py`, `dependencies/report.py` | The installer's parts |
 | `policy/operation_risk.py` | Rules of section 4 |
 | `policy/approvals.py` | Approvals, consents, acknowledgements, risk texts |
-| `policy/audit.py` | Mandatory audit of section 12 |
+| `policy/audit.py` | Mandatory audit of section 12, chain, checkpoint, backup |
+| `policy/audit_cli.py` | The command `treatmind-audit` |
 | `core/run_guard.py` | Library gate and browser gate, request budget |
 | `core/kernel_limit.py` | Kernel limit for Linux |
 | `core/name_resolution.py` | Finds the DNS server, one lookup per name, fixed address |
-| `core/credentials.py` | Compares outgoing data and records with the configured credentials |
+| `core/credentials.py` | List of section 9, check of finished requests and records, log filter |
 | `tools/install_dependencies.py`, `tools/setup_kali.sh`, `tools/setup_windows.ps1` | Command line and platform scripts |
 | `requirements-core.txt`, `requirements-red-team.txt`, `requirements-blue-team.txt`, `requirements-dashboard.txt`, `requirements-dev.txt` | One line each |
 | `requirements/locks/linux-py313.txt`, `requirements/locks/windows-py313.txt`, `requirements/locks/checkov-linux-py313.txt`, `requirements/locks/checkov-windows-py313.txt` | Exact versions with hashes, generated |
@@ -454,7 +538,7 @@ top of the repository.
 | `tests/test_dependency_manifest.py`, `tests/test_dependency_environment.py`, `tests/test_dependency_compatibility.py`, `tests/test_dependency_installer.py`, `tests/test_dependency_report.py`, `tests/test_setup_scripts.py` | Installation |
 | `tests/test_operation_risk.py`, `tests/test_approvals.py`, `tests/test_external_disclosure.py`, `tests/test_name_resolution.py` | Rules |
 | `tests/test_one_document.py`, `tests/test_hostile_page.py`, `tests/test_run_guard.py`, `tests/test_kernel_limit.py` | Controls, with the ways around them |
-| `tests/test_mandatory_audit.py`, `tests/test_supported_entry_points.py`, `tests/test_credential_handling.py` | Audit, library, credentials |
+| `tests/test_mandatory_audit.py`, `tests/test_audit_checkpoint.py`, `tests/test_supported_entry_points.py`, `tests/test_credential_handling.py` | Audit, checkpoint, library, credentials |
 
 **Modify: code**
 
@@ -470,7 +554,7 @@ top of the repository.
 | `scanners/web.py` | One document, no automatic redirects, browser gate, no "read-only" wording |
 | `scanners/api.py` | List methods and paths first, then only the approved ones |
 | `scanners/network.py` | Nmap with `-n`, profile without version detection |
-| `scanners/infrastructure.py`, `scanners/reconnaissance.py` | Use the gate and the shared name lookup |
+| `scanners/infrastructure.py`, `scanners/reconnaissance.py` | Use the gate and the shared name lookup; fixed error texts for Shodan and Censys |
 | `scanners/binary.py` | Update check of `pwntools` off |
 | `scanners/blue_team/base.py`, `scanners/blue_team/intelligence.py`, `scanners/blue_team/posture.py` | Gate for service lookups; Lynis and Checkov changes |
 | `agent/engine_adapter.py` | A failed audit write stops the run instead of being ignored |
@@ -533,7 +617,8 @@ No firewall, network, DNS or service setting is changed. No script is downloaded
 | Each control with attempts to get around it: child program, native code, redirect, page code, another port, `io_uring` | Each system separately | The control counts on that system only |
 | Broken audit destination, full disk, read-only file, crash between start and end, for all four entry points | Any | `TESTED` |
 | The same request through every supported entry point gets the same answer | Any | `TESTED` |
-| Marked credentials in all providers and services; search in requests, events, audit, evidence, reports, logs | Any | `TESTED` |
+| Marked credentials in all providers and services: the right field passes, every other place is stopped; search in requests, events, audit, evidence, reports, exceptions, debug logs | Any | `TESTED` |
+| Audit: changed, missing and added records, cut end, complete replacement, with and without checkpoint | Any | `TESTED` |
 | Measurement of all operations, repeated after every version change | Linux in CI | Behavior recorded for that system |
 | Dry run, installation, second run, interrupted run | CI: Ubuntu, Windows Server, Kali container | `TESTED` for exactly that system |
 | `treatmind-verify` | Same | `OPERATIONALLY_VERIFIED` for exactly that system |
@@ -552,9 +637,10 @@ No firewall, network, DNS or service setting is changed. No script is downloaded
 | 4 | With page code allowed, a page can choose `GET` requests to the authorized address, and the server may change data |
 | 5 | Where a DNS server, proxy or outside service passes data on cannot be seen |
 | 6 | A secret in an unknown format, typed into free text, can pass the filter and reach an AI provider that the person consented to |
-| 7 | A person with full access to the audit file can replace it. A program that contains TreatMind can call internal parts directly |
+| 7 | The audit log is tamper-evident, not tamper-proof. A person with full access can replace the whole database. Without a checkpoint kept elsewhere, this is not noticed. A program that contains TreatMind can call internal parts directly |
 | 8 | One shared access token means that an approval names "dashboard operator", not a person |
-| 9 | File tools read hostile files. The kernel limit stops network access, not every effect of a defect: such a tool could still read or write files that the current user can reach |
+| 9 | Shodan's key is part of the address. A proxy that opens encrypted connections can log it. A crash dump or access to the process memory shows any credential |
+| 10 | File tools read hostile files. The kernel limit stops network access, not every effect of a defect: such a tool could still read or write files that the current user can reach |
 
 **Not verified**
 
@@ -607,8 +693,8 @@ Every lookup by name also sends that name to the DNS server of this machine (sec
 |---|---|---|---|
 | `whois.lookup_registration` | First `whois.iana.org`, then the server for the domain ending, unencrypted | Domain name | None |
 | `ipwhois.lookup_address` | Team Cymru through DNS and `whois.cymru.com`, `whois.arin.net`, then the regional registry | IP address | None |
-| `shodan.lookup_host` | `api.shodan.io` | IP address | Key as a parameter of the encrypted request; this is Shodan's own method |
-| `censys.lookup_host` | `search.censys.io` | IP address | ID and secret through the Censys library's sign-in |
+| `shodan.lookup_host` | `api.shodan.io` | IP address | Address parameter `key` in the encrypted request; required by Shodan. See section 9 |
+| `censys.lookup_host` | `search.censys.io` | IP address | ID and secret as basic sign-in in the header `Authorization` |
 | `virustotal.lookup_hash` | `www.virustotal.com` | SHA-256 of the file. The file is never uploaded | Header `x-apikey` |
 | `abuseipdb.lookup_reputation` | `api.abuseipdb.com` | IP address | Header `Key` |
 | `pip-audit.audit_dependencies` | `pypi.org` | Name and version of each listed package | None |
@@ -628,7 +714,7 @@ Every lookup by name also sends that name to the DNS server of this machine (sec
 | Installer | `pypi.org` and its file server | Names and versions of the packages | None |
 | All other operations | Nobody | Nothing | None |
 
-The key for a service was read in the code for Shodan, VirusTotal, AbuseIPDB, MISP, Elasticsearch, Splunk and Schemathesis, and captured for the two AI providers.
+The sign-in was captured for Shodan and the two AI providers, and read in the code for Censys, VirusTotal, AbuseIPDB, MISP, Elasticsearch, Splunk and Schemathesis.
 
 # Appendix B: Every package
 
