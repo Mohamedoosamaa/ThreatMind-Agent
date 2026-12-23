@@ -43,6 +43,8 @@ class BaseScanner(ABC):
         if target.target_type not in self.supported_target_types:
             raise ValueError(f"{self.name} does not support {target.target_type}")
     def check_dependencies(self): return True, ""
+    def apply_limits(self, limits) -> None:
+        """Told which behavior was allowed for this run (``core.run_guard.RunLimits``), before ``run_scan``."""
     @abstractmethod
     def run_scan(self) -> ToolExecution: ...
     def parse_results(self, raw): return raw

@@ -3,11 +3,14 @@ that proves our request and parsing code, and is never recorded as operational v
 import json
 import os
 import socket
+import tempfile
 import threading
 from http.server import BaseHTTPRequestHandler, HTTPServer
+from pathlib import Path
 
 import pytest
 
+from _authorization import allowed
 from treatmind_security_engine.core.result import ExecutionStatus
 from treatmind_security_engine.engine import SecurityEngine
 from treatmind_security_engine.scanners.blue_team import BLUE_TEAM_SCANNERS
@@ -26,7 +29,9 @@ def clean_environment(monkeypatch):
 
 
 def run(tool, target):
-    result = SecurityEngine().run_assessment(target, scanners=[tool])
+    # The stand-in services run on this machine; sending them a value still needs consent, as for a real service.
+    with tempfile.TemporaryDirectory() as directory:
+        result = SecurityEngine().run_assessment(target, scanners=[tool], **allowed(Path(directory), consents=["127.0.0.1"]))
     assert [item.tool for item in result.executions] == [tool]
     return result.executions[0]
 

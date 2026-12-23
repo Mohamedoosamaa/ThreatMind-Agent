@@ -59,6 +59,7 @@ class VerificationResult:
     started_at: str = ""
     finished_at: str = ""
     runtime: str = ""            # readable form of where it ran; ``environment`` is the exact fingerprint
+    needs: Mapping[str, Any] = field(default_factory=dict)  # the open question when the run was left out
 
     def to_dict(self) -> dict[str, Any]:
         return {**self.__dict__, "finding_titles": list(self.finding_titles)}
@@ -79,6 +80,7 @@ class CaseContext:
         self.directory = directory
         self.stack = stack
         self.environment: dict[str, str] = {}
+        self.own_page = False  # whether the target is TreatMind's own sample server
 
     def write(self, name: str, text: str) -> str:
         path = self.directory / name
@@ -87,6 +89,7 @@ class CaseContext:
         return str(path)
 
     def http(self) -> str:
+        self.own_page = True
         return self.stack.enter_context(fixtures.http_service())
 
     def process(self, arguments: list[str], port: int | None = None) -> subprocess.Popen:
@@ -477,11 +480,15 @@ def _now() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
-def verify_tool(tool_id: str, *, allow_external: bool = False) -> VerificationResult:
-    """Run one controlled case. Call this from a dedicated process: it sets environment variables."""
-    from ..agent.engine_adapter import EngineAdapter, ToolSelection
+def verify_tool(tool_id: str, *, allow_external: bool = False, authorization=None, audit=None) -> VerificationResult:
+    """Run one controlled case. Call this from a dedicated process: it sets environment variables.
+
+    The same operation rules apply as for an assessment. ``authorization`` and ``audit`` are the ones of ``policy``.
+    An approval that names the operation also acknowledges the request risk for TreatMind's own sample page.
+    """
+    from ..core.isolation import ScannerDeadline, isolation_available
     from ..engine import SecurityEngine
-    from ..policy.engine import ExecutionPolicyConfig
+    from ..policy.approvals import Authorization
     registry = build_platform_tool_registry()
     definition = registry.get(tool_id)
     operation = definition.supported_operation_ids[0]
@@ -514,9 +521,13 @@ def verify_tool(tool_id: str, *, allow_external: bool = False) -> VerificationRe
             unset = registry.availability(tool_id).missing_requirements
             if unset["configuration"] or unset["credentials"]:
                 return result(SKIPPED, "Requires configuration: " + ", ".join((*unset["configuration"], *unset["credentials"])) + ".")
-            adapter = EngineAdapter(registry, SecurityEngine(), ExecutionPolicyConfig(((tool_id, operation),)))
+            authorization = authorization or Authorization(actor="verification")
+            if authorization.approval_source(f"{tool_id}.{operation}", "") and context.own_page:
+                authorization.acknowledged |= {target.identifier}
+            deadlines = {tool_id: ScannerDeadline(float(definition.default_timeout_seconds))} if isolation_available() else None
             try:
-                assessment = adapter.run_assessment(target, (ToolSelection(tool_id, operation),))
+                assessment = SecurityEngine().run_assessment(target, scanners=(tool_id,), deadlines=deadlines, authorization=authorization,
+                                                             audit=audit, entry_point="verification")
             except Exception as exc:
                 return result(FAILED, f"The execution path rejected the case ({type(exc).__name__}: {str(exc)[:200]}).",
                               duration_seconds=round(time.perf_counter() - began, 3))
@@ -529,6 +540,13 @@ def verify_tool(tool_id: str, *, allow_external: bool = False) -> VerificationRe
               "finding_titles": tuple(dict.fromkeys(item.title for item in execution.findings))[:10],
               "evidence_sha256": "sha256:" + hashlib.sha256(canonical.encode("utf-8")).hexdigest(),
               "duration_seconds": round(time.perf_counter() - began, 3)}
+    if execution.status is ExecutionStatus.SKIPPED and execution.details.get("left_out"):
+        preview = execution.details.get("preview") or {}
+        options = [f"--approve {tool_id}.{operation}", *(f"--consent {name}" for name in preview.get("missing_consents") or ())]
+        hint = f" Allow this test with: {' '.join(options)}" if execution.details["left_out"].endswith("_required") else ""
+        return result(SKIPPED, execution.message[:500] + hint, execution_status="SKIPPED",
+                      needs={"code": execution.details["left_out"], "operation": f"{tool_id}.{operation}",
+                             "consents": list(preview.get("missing_consents") or ()), "questions": execution.details.get("questions", {})})
     if execution.status is not ExecutionStatus.COMPLETED:
         outcome = SKIPPED if execution.status in (ExecutionStatus.NOT_INSTALLED, ExecutionStatus.NOT_SUPPORTED,
                                                   ExecutionStatus.REQUIRES_CONFIGURATION) else FAILED
@@ -571,11 +589,22 @@ def _run_child(arguments, environment, timeout: float, cancelled) -> str:
 
 
 def verify_in_subprocess(tool_id: str, *, allow_external: bool = False, timeout: float = 400.0,
-                         cancelled: Callable[[], bool] | None = None) -> VerificationResult:
-    """Run one case in its own interpreter, so a crash or a changed environment cannot affect the caller."""
+                         cancelled: Callable[[], bool] | None = None, approvals=(), consents=(), own_services=(),
+                         audit_database: str | os.PathLike | None = None) -> VerificationResult:
+    """Run one case in its own interpreter, so a crash or a changed environment cannot affect the caller.
+
+    ``approvals`` and ``consents`` name what a person allowed for this run. They need ``audit_database``.
+    """
     arguments = [sys.executable, "-m", "treatmind_security_engine.verification", "--tool", tool_id, "--json", "--in-process"]
     if allow_external:
         arguments.append("--allow-external")
+    for option, values in (("--approve", approvals), ("--consent", consents), ("--own-service", own_services)):
+        for value in values:
+            arguments += [option, str(value)]
+    if audit_database is not None:
+        arguments += ["--audit-database", os.fspath(audit_database)]
+    else:
+        arguments.append("--no-audit")
     environment = dict(os.environ)
     root = str(Path(__file__).resolve().parents[2])
     environment["PYTHONPATH"] = os.pathsep.join(filter(None, (root, environment.get("PYTHONPATH"))))

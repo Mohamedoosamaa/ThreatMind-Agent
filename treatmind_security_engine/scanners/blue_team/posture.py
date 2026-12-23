@@ -207,7 +207,11 @@ class ConfigurationAuditScanner(DefensiveScanner):
 
 
 class LynisScanner(DefensiveScanner):
-    """Audit this Linux or macOS host with Lynis. Nothing on the host is changed."""
+    """Audit this Linux or macOS host with Lynis.
+
+    Lynis inspects the whole machine with the rights of the current user. Its package update test and its
+    version check are switched off, because they contact outside servers and write to system folders.
+    """
     name = "lynis"
     supported_target_types = {"host"}
     programs = ("lynis",)
@@ -220,7 +224,11 @@ class LynisScanner(DefensiveScanner):
     def analyze(self):
         with tempfile.TemporaryDirectory(prefix="treatmind-lynis-") as directory:
             report = Path(directory) / "report.dat"
-            self.run_program(["lynis", "audit", "system", "--quick", "--quiet", "--no-colors", "--report-file", str(report),
+            profile = Path(directory) / "treatmind.prf"
+            profile.write_text("skip-test=PKGS-7392\nskip-upgrade-test=yes\n", encoding="utf-8")
+            system_profile = next((item for item in ("/etc/lynis/default.prf", "/usr/local/etc/lynis/default.prf") if Path(item).is_file()), None)
+            self.run_program(["lynis", "audit", "system", "--quick", "--quiet", "--no-colors",
+                              *(("--profile", system_profile) if system_profile else ()), "--profile", str(profile), "--report-file", str(report),
                               "--log-file", str(Path(directory) / "lynis.log")], timeout=280, accepted=(0, 78), cwd=directory)
             if not report.is_file():
                 raise AdapterError("Lynis finished without writing its report.")

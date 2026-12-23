@@ -124,6 +124,7 @@ dev = [
 ]
 
 [project.scripts]
+treatmind-audit = "treatmind_security_engine.policy.audit_cli:main"
 treatmind-recon = "treatmind_security_engine.cli:main"
 treatmind-dashboard = "treatmind_security_engine.agent.dashboard:main"
 treatmind-web-dashboard = "treatmind_security_engine.agent.web_dashboard:main"

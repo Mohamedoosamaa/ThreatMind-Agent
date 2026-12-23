@@ -1,4 +1,4 @@
-"""Scope-bound web assessment adapters with conservative, read-only requests."""
+"""Scope-bound web assessment adapters that send few, announced requests."""
 from __future__ import annotations
 
 import asyncio
@@ -10,11 +10,13 @@ import subprocess
 import sys
 import tempfile
 import time
+import types
 from urllib.parse import urljoin, urlparse
 
 from ..core.base_scanner import BaseScanner
 from ..core.result import ExecutionStatus, Finding, Severity, ToolExecution
 from ..targets import WebTarget
+from ..targets.base_target import web_scope_covers
 
 SECURITY_HEADERS = {
     "content-security-policy": "Content Security Policy",
@@ -29,12 +31,8 @@ SENSITIVE_COOKIE_KEYS = {"authorization", "token", "access_token", "refresh_toke
 
 
 def url_in_scope(target, url):
-    host = (urlparse(url).hostname or "").casefold().rstrip(".")
-    if not host: return False
-    for entry in target.authorized_scope:
-        allowed = (urlparse(entry if "://" in entry else "https://" + entry).hostname or "").casefold().rstrip(".")
-        if host == allowed: return True
-    return False
+    """Whether host and port belong to the scope. An entry without a port covers only the port of the target's own address."""
+    return web_scope_covers(target.authorized_scope, url, target.identifier)
 
 
 def browser_scope_arguments(target):
@@ -47,7 +45,11 @@ def browser_scope_arguments(target):
     allowed = sorted({host for entry in target.authorized_scope
                       if (host := urlparse(entry if "://" in entry else "https://" + entry).hostname)})
     rules = "MAP * ~NOTFOUND" + "".join(f", EXCLUDE {host}" for host in allowed)
-    return [f"--host-resolver-rules={rules}", "--no-proxy-server", "--disable-background-networking"]
+    return [f"--host-resolver-rules={rules}", *_BROWSER_ARGUMENTS]
+
+
+# Direct connections only, no background traffic, no peer connections past the page's requests.
+_BROWSER_ARGUMENTS = ("--no-proxy-server", "--disable-background-networking", "--force-webrtc-ip-handling-policy=disable_non_proxied_udp")
 
 
 def redact_headers(headers):
@@ -71,7 +73,7 @@ def cookie_metadata(cookie_header):
     return cookies
 
 
-def inspect_response(target, response, redirect_chain, blocked_redirect=None, body=""):
+def inspect_response(target, response, redirect_chain, blocked_redirect=None, body="", unfollowed_redirect=None):
     final_url = str(response.url)
     headers = {str(k).lower(): str(v) for k, v in response.headers.items()}
     findings = []
@@ -86,15 +88,18 @@ def inspect_response(target, response, redirect_chain, blocked_redirect=None, bo
         findings.append({"title": "Cookie security attributes need review", "severity": Severity.LOW, "description": "Some response cookies lack one or more common security attributes.", "evidence": {"cookies": cookies}, "classification": "configuration_warning"})
     if blocked_redirect:
         findings.append({"title": "Out-of-scope redirect blocked", "severity": Severity.INFORMATIONAL, "description": "A redirect outside the authorized hostname scope was recorded and not followed.", "evidence": {"destination_host": urlparse(blocked_redirect).hostname}, "classification": "observation"})
+    if unfollowed_redirect:
+        findings.append({"title": "Redirect not followed", "severity": Severity.INFORMATIONAL, "description": "The server answered with a redirect. Following it was not allowed for this run, because the server chooses the address.", "evidence": {"destination": unfollowed_redirect.split("?")[0][:500]}, "classification": "observation"})
     if target.identifier.startswith("https://") and final_url.startswith("http://"):
         findings.append({"title": "HTTPS request redirected to HTTP", "severity": Severity.MEDIUM, "description": "The authorized HTTPS URL redirected to an unencrypted HTTP URL.", "evidence": {"url": final_url}, "classification": "configuration_warning"})
-    metadata = {"url": final_url, "status_code": response.status_code, "headers": redact_headers(response.headers), "cookies": cookies, "redirect_chain": redirect_chain, "blocked_redirect": blocked_redirect, "content_type": headers.get("content-type"), "content_length": headers.get("content-length"), "body": body}
+    metadata = {"url": final_url, "status_code": response.status_code, "headers": redact_headers(response.headers), "cookies": cookies, "redirect_chain": redirect_chain, "blocked_redirect": blocked_redirect, "unfollowed_redirect": unfollowed_redirect, "content_type": headers.get("content-type"), "content_length": headers.get("content-length"), "body": body}
     return metadata, findings
 
 
 class WebScanner(BaseScanner):
     supported_target_types = {"web"}
     def __init__(self, timeout=8, max_redirects=5): self.timeout = max(1, min(float(timeout), 30)); self.max_redirects = max(0, min(int(max_redirects), 10)); self.raw_results = {}
+    def apply_limits(self, limits): self.max_redirects = limits.redirects
     def validate_target(self, target):
         super().validate_target(target)
         parsed = urlparse(target.identifier)
@@ -118,30 +123,31 @@ class RequestsScanner(WebScanner):
     package = "requests"
     def _fetch(self, session, method="GET"):
         url = self.target.identifier
-        chain, blocked, response = [], None, None
+        chain, blocked, unfollowed, response = [], None, None, None
         for _ in range(self.max_redirects + 1):
             response = session.request(method, url, timeout=self.timeout, allow_redirects=False, verify=True, stream=True)
             if response.status_code not in {301, 302, 303, 307, 308} or "location" not in response.headers: break
             dest = urljoin(url, response.headers["location"])
             chain.append({"status": response.status_code, "url": url, "destination": dest})
             if not url_in_scope(self.target, dest): blocked = dest; break
+            if len(chain) > self.max_redirects: unfollowed = dest; break
             response.close(); url = dest
         body = ""
         if method == "GET" and response is not None:
             try: body = response.raw.read(256_000, decode_content=True).decode(response.encoding or "utf-8", errors="replace")
             except Exception: body = ""
         response.url = url
-        return response, chain, blocked, body
+        return response, chain, blocked, unfollowed, body
     def run_scan(self):
         start = time.perf_counter()
         try:
             self.validate_target(self.target)
             import requests
             with requests.Session() as session:
-                session.headers.update({"User-Agent": "TreatMind-Security-Assessment/0.1 (authorized, read-only)"})
+                session.headers.update({"User-Agent": "TreatMind-Security-Assessment/0.1 (authorized)"})
                 head = session.request("HEAD", self.target.identifier, timeout=self.timeout, allow_redirects=False, verify=True)
-                response, chain, blocked, body = self._fetch(session, "GET")
-                data, findings = inspect_response(self.target, response, chain, blocked, body)
+                response, chain, blocked, unfollowed, body = self._fetch(session, "GET")
+                data, findings = inspect_response(self.target, response, chain, blocked, body, unfollowed)
                 data["head_status_code"] = head.status_code
                 data["findings"] = findings
                 return self._exec(data, start)
@@ -154,19 +160,6 @@ class RequestsScanner(WebScanner):
 class HTTPXScanner(WebScanner):
     name = "httpx"
     package = "httpx"
-    async def _request_async(self):
-        import httpx
-        timeout = httpx.Timeout(self.timeout)
-        async with httpx.AsyncClient(timeout=timeout, verify=True, follow_redirects=False, headers={"User-Agent": "TreatMind-Security-Assessment/0.1"}) as client:
-            url, chain, blocked = self.target.identifier, [], None
-            for _ in range(self.max_redirects + 1):
-                response = await client.get(url)
-                if response.status_code not in {301,302,303,307,308} or "location" not in response.headers: break
-                dest = urljoin(url, response.headers["location"]); chain.append({"status": response.status_code, "url": url, "destination": dest})
-                if not url_in_scope(self.target, dest): blocked = dest; break
-                url = dest
-            body = response.text[:256_000]
-            return response, chain, blocked, body, str(response.http_version)
     def run_scan(self):
         start = time.perf_counter()
         try:
@@ -174,15 +167,16 @@ class HTTPXScanner(WebScanner):
             import httpx
             with httpx.Client(timeout=httpx.Timeout(self.timeout),verify=True,follow_redirects=False,headers={"User-Agent":"TreatMind-Security-Assessment/0.1"}) as client:
                 head=client.head(self.target.identifier)
-                url,chain,blocked=self.target.identifier,[],None
+                url,chain,blocked,unfollowed=self.target.identifier,[],None,None
                 for _ in range(self.max_redirects+1):
                     response=client.get(url)
                     if response.status_code not in {301,302,303,307,308} or "location" not in response.headers:break
                     dest=urljoin(url,response.headers["location"]);chain.append({"status":response.status_code,"url":url,"destination":dest})
                     if not url_in_scope(self.target,dest):blocked=dest;break
+                    if len(chain)>self.max_redirects:unfollowed=dest;break
                     url=dest
                 body=response.text[:256_000];version=str(response.http_version)
-            data, findings = inspect_response(self.target, response, chain, blocked, body)
+            data, findings = inspect_response(self.target, response, chain, blocked, body, unfollowed)
             data["head_status_code"] = head.status_code; data["http_version"] = version; data["findings"] = findings
             return self._exec(data, start)
         except Exception as exc: return ToolExecution(self.name, ExecutionStatus.FAILED, f"HTTPX request failed: {type(exc).__name__}: {str(exc)[:150]}", duration_seconds=round(time.perf_counter()-start, 4))
@@ -200,26 +194,23 @@ class AiohttpScanner(WebScanner):
         async with aiohttp.ClientSession(connector=connector, timeout=timeout, auto_decompress=True, headers={"User-Agent": "TreatMind-Security-Assessment/0.1"}) as session:
             semaphore=asyncio.Semaphore(self.concurrency)
             async def probe(method):
-                url,chain,blocked=self.target.identifier,[],None
+                url,chain=self.target.identifier,[]
                 for _ in range(self.max_redirects+1):
                     async with semaphore:
                         async with session.request(method,url,allow_redirects=False) as response:
                             status,headers=response.status,dict(response.headers)
                             body=(await response.content.read(256_000)).decode(response.charset or "utf-8",errors="replace") if method=="GET" else ""
-                    if status not in {301,302,303,307,308} or "Location" not in headers:
-                        class Response: pass
-                        final=Response();final.status_code=status;final.headers=headers;final.url=url
-                        return final,chain,blocked,body
+                    def answer(blocked=None,unfollowed=None):
+                        final=types.SimpleNamespace(status_code=status,headers=headers,url=url)
+                        return final,chain,blocked,unfollowed,body
+                    if status not in {301,302,303,307,308} or "Location" not in headers:return answer()
                     dest=urljoin(url,headers["Location"]);chain.append({"status":status,"url":url,"destination":dest})
-                    if not url_in_scope(self.target,dest):
-                        class Response: pass
-                        final=Response();final.status_code=status;final.headers=headers;final.url=url
-                        return final,chain,dest,body
+                    if not url_in_scope(self.target,dest):return answer(blocked=dest)
+                    if len(chain)>self.max_redirects:return answer(unfollowed=dest)
                     url=dest
-                raise RuntimeError("redirect limit exceeded")
             head_result,get_result=await asyncio.gather(probe("HEAD"),probe("GET"))
-            response,chain,blocked,body=get_result
-            metadata,findings=inspect_response(self.target,response,chain,blocked,body)
+            response,chain,blocked,unfollowed,body=get_result
+            metadata,findings=inspect_response(self.target,response,chain,blocked,body,unfollowed)
             metadata["head_status_code"]=head_result[0].status_code
             return {**metadata,"findings":findings}
     def run_scan(self):
@@ -246,6 +237,8 @@ class HTMLScanner(WebScanner):
                     item=Resp(); item.url=self.target.identifier; item.status_code=response.status_code; item.headers=response.headers
                     data, findings=inspect_response(self.target,item,[],dest)
                     data.update({"html":{},"findings":findings}); return self._exec(data,start)
+                metadata, findings=inspect_response(self.target,response,[],None,"",dest)
+                metadata.update({"html":{},"findings":findings}); return self._exec(metadata,start)
             body=response.raw.read(1_000_000, decode_content=True).decode(response.encoding or "utf-8", errors="replace")
             soup=BeautifulSoup(body,"html.parser")
             forms=[]
@@ -286,6 +279,8 @@ class SeleniumScanner(WebScanner):
             from selenium.webdriver.chrome.service import Service
             opts=Options(); opts.add_argument("--headless=new"); opts.add_argument("--disable-dev-shm-usage"); opts.add_argument("--no-sandbox")
             for argument in browser_scope_arguments(self.target): opts.add_argument(argument)
+            # The browser must not ask another DNS server through its own encrypted lookup.
+            opts.add_experimental_option("localState",{"dns_over_https.mode":"off"})
             # A named driver keeps Selenium Manager from looking for downloads and sending usage statistics.
             service=Service(executable_path=shutil.which("chromedriver"))
             self.driver=webdriver.Chrome(options=opts,service=service); self.driver.set_page_load_timeout(self.timeout); self.driver.get(self.target.identifier)
@@ -312,27 +307,102 @@ class PlaywrightScanner(WebScanner):
                 if not os.path.isfile(p.chromium.executable_path):return False,"UNSUPPORTED: Playwright Chromium is not installed; run 'playwright install chromium'."
         except Exception as exc:return False,f"UNSUPPORTED: Playwright browser runtime unavailable: {type(exc).__name__}"
         return True,""
+    page_code="off"; page_addresses=()
+    def apply_limits(self,limits): super().apply_limits(limits); self.page_code=limits.page_code
+    def _get(self,session,method,url,headers=None,body=None):
+        """One request made for the browser. Redirects are never followed here."""
+        kept={k:v for k,v in (headers or {}).items() if k.casefold() not in {"cookie","authorization","host","content-length","accept-encoding"}}
+        response=session.request(method,url,headers=kept,data=body,timeout=self.timeout,allow_redirects=False,verify=True,stream=True)
+        content=response.raw.read(5_000_001,decode_content=True)
+        if len(content)>5_000_000:raise ValueError("The answer exceeds the 5 MB limit")
+        return response,content
+    def _document(self,session):
+        url,chain=self.target.identifier.partition("#")[0],[]
+        while True:
+            response,content=self._get(session,"GET",url)
+            if response.status_code not in {301,302,303,307,308} or "location" not in response.headers:return url,response,content,chain,None
+            dest=urljoin(url,response.headers["location"]);chain.append({"status":response.status_code,"url":url,"destination":dest})
+            if not url_in_scope(self.target,dest):raise ValueError("The server redirects to a host outside the authorized scope; nothing was requested there")
+            if len(chain)>self.max_redirects:return url,response,content,chain,dest
+            url=dest
     def run_scan(self):
+        """Show the page in a browser that cannot reach any host itself. TreatMind requests the content for it.
+
+        By default that is exactly one document, and the page's own code does not run.
+        """
         start=time.perf_counter()
         try:
             self.validate_target(self.target)
+            import requests
             from playwright.sync_api import sync_playwright
-            requests_seen=[]; responses=[]; console=[]; page_errors=[]
-            with sync_playwright() as p:
-                browser=p.chromium.launch(headless=True,args=browser_scope_arguments(self.target)); page=browser.new_page()
-                page.route("**/*", lambda route: route.continue_() if url_in_scope(self.target, route.request.url) else route.abort())
-                page.on("request",lambda r: requests_seen.append({"url":r.url,"method":r.method}) if len(requests_seen)<200 else None)
-                page.on("response",lambda r: responses.append({"url":r.url,"status":r.status}) if len(responses)<200 else None)
-                page.on("console",lambda m: console.append({"type":m.type,"text":m.text[:200]}) if m.type=="error" and len(console)<50 else None)
-                page.on("pageerror",lambda e: page_errors.append(str(e)[:200]) if len(page_errors)<50 else None)
-                response=page.goto(self.target.identifier,timeout=int(self.timeout*1000),wait_until="domcontentloaded")
-                if not url_in_scope(self.target,page.url): raise ValueError("Browser navigation left authorized host scope")
-                data={"url":page.url,"title":page.title(),"status_code":response.status if response else None,"headers":redact_headers(response.all_headers()) if response else {},"requests":requests_seen,"responses":responses,"console_errors":console,"page_errors":page_errors,"forms":page.locator("form").count(),"cookies":[{"name":c.get("name"),"secure":c.get("secure"),"httpOnly":c.get("httpOnly"),"sameSite":c.get("sameSite")} for c in page.context.cookies()]}
-                browser.close()
-            data["findings"]=[]
-            if page_errors or console:data["findings"].append({"title":"Browser JavaScript errors observed","description":"The browser reported JavaScript errors during page load.","severity":Severity.INFORMATIONAL,"evidence":{"console_errors":console,"page_errors":page_errors},"classification":"observation"})
+            code=self.page_code!="off"; stopped=[]; sent=[]; console=[]; page_errors=[]
+            with requests.Session() as session:
+                session.trust_env=False; session.headers.update({"User-Agent":"TreatMind-Security-Assessment/0.1 (authorized)"})
+                address,response,content,chain,unfollowed=self._document(session)
+                metadata,findings=inspect_response(self.target,response,chain,None,"",unfollowed)
+                title=forms=scripts=None
+                if unfollowed is None:
+                    with sync_playwright() as p:
+                        browser=p.chromium.launch(headless=True,args=["--host-resolver-rules=MAP * ~NOTFOUND",*_BROWSER_ARGUMENTS])
+                        _require_isolated_browser(browser)
+                        context=browser.new_context(java_script_enabled=code,service_workers="block")
+                        if code:context.add_init_script("delete window.RTCPeerConnection; delete window.webkitRTCPeerConnection; delete window.WebTransport;")
+                        first=[True]
+                        def answer(route):
+                            request=route.request; url,method=request.url,request.method
+                            try:
+                                if first[0] and method=="GET" and request.is_navigation_request() and url.partition("#")[0]==_normal(address):
+                                    first[0]=False; found,data=response,content
+                                elif not code or len(sent)>=100:raise PermissionError
+                                else:
+                                    if not _same_origin(url,address) or method not in ({"GET","HEAD"} if self.page_code=="read" else {"GET","HEAD","POST","PUT","PATCH","DELETE"}):raise PermissionError
+                                    found,data=self._get(session,method,url,request.headers,request.post_data_buffer)
+                                    sent.append({"method":method,"url":url.split("?")[0][:500],"status":found.status_code})
+                                    if 300<=found.status_code<400:raise PermissionError
+                                route.fulfill(status=found.status_code,body=data,headers={k:v for k,v in found.headers.items() if k.casefold() not in _HOP_HEADERS})
+                            except Exception:
+                                if len(stopped)<200:stopped.append({"method":method,"url":url.split("?")[0][:500]})
+                                route.abort()
+                        context.route("**/*",answer)
+                        context.route_web_socket("**/*",lambda socket:(stopped.append({"method":"WebSocket","url":socket.url.split("?")[0][:500]}),socket.close()))
+                        page=context.new_page()
+                        page.on("console",lambda m: console.append({"type":m.type,"text":m.text[:200]}) if m.type=="error" and len(console)<50 else None)
+                        page.on("pageerror",lambda e: page_errors.append(str(e)[:200]) if len(page_errors)<50 else None)
+                        page.goto(address,timeout=int(self.timeout*1000),wait_until="domcontentloaded")
+                        if code:page.wait_for_timeout(1000)
+                        title,forms=page.title(),page.locator("form").count(); scripts=page.locator("script").count()
+                        browser.close()
+            data={**metadata,"title":title,"forms":forms,"scripts":scripts,"page_code":self.page_code,"page_requests":sent,"stopped_requests":stopped,"console_errors":console if code else [],"page_errors":page_errors,"body":""}
+            if code and (page_errors or console):findings.append({"title":"Browser JavaScript errors observed","description":"The browser reported JavaScript errors during page load. Requests that were not allowed can cause them.","severity":Severity.INFORMATIONAL,"evidence":{"console_errors":console,"page_errors":page_errors},"classification":"observation"})
+            data["findings"]=findings
             return self._exec(data,start)
         except Exception as exc:return ToolExecution(self.name,ExecutionStatus.FAILED,f"Playwright browser check failed: {type(exc).__name__}: {str(exc)[:150]}",duration_seconds=round(time.perf_counter()-start,4))
+
+
+_HOP_HEADERS={"content-encoding","content-length","transfer-encoding","connection","keep-alive","set-cookie"}
+
+
+def _normal(url):
+    """The address as a browser writes it: a missing path is a slash."""
+    parsed=urlparse(url)
+    return parsed._replace(path=parsed.path or "/",fragment="").geturl()
+
+
+def _same_origin(url,address):
+    a,b=urlparse(url),urlparse(address)
+    port=lambda p:p.port or {"http":80,"https":443}.get(p.scheme)
+    return a.scheme==b.scheme and (a.hostname or "").casefold()==(b.hostname or "").casefold() and port(a)==port(b)
+
+
+def _require_isolated_browser(browser):
+    """Prove, before a page is loaded, that this browser cannot reach a host on its own. Nothing is contacted by this test."""
+    context=browser.new_context()
+    try:
+        context.new_page().goto("http://127.0.0.1:18765/",timeout=5000)
+        reached="answered"
+    except Exception as exc:reached=str(exc)
+    finally:context.close()
+    if "ERR_NAME_NOT_RESOLVED" not in reached:raise RuntimeError("the browser gate did not pass its test; the page was not loaded in the browser")
 
 
 class WAFScanner(WebScanner):

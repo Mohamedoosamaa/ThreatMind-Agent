@@ -9,6 +9,7 @@ from typing import Iterable
 from ..core.isolation import ScannerDeadline, isolation_available
 from ..engine import SecurityEngine
 from ..registry.service import ToolRegistry
+from ..policy.approvals import CHECKED_BY_INTERNAL_POLICY
 from ..policy.engine import AssessmentContext, ExecutionPolicyConfig, PolicyEngine, RequestedExecutionMode, scope_digest
 from ..policy.models import PolicyDecisionType
 from ..registry.defaults import trusted_execution_binding
@@ -32,6 +33,18 @@ class ToolSelection:
             validate_identifier(self.step_id, "step_id")
 
 
+# The rules' answers that concern one operation only. The rest of the assessment goes on without it.
+LEFT_OUT_CODES = frozenset({"operation_refused", "approval_required", "consent_required", "acknowledgement_required", "audit_missing"})
+
+
+class OperationLeftOut(PermissionError):
+    """Nothing was started, because the rules need an answer that nobody gave, or refuse the operation."""
+
+    def __init__(self, reason_code: str, message: str):
+        super().__init__(message)
+        self.reason_code = reason_code
+
+
 class EngineAdapter:
     __slots__ = ("registry", "engine", "_policy_engine", "_policy_locked", "_timeouts_enforced", "decision_observer", "__weakref__")
 
@@ -48,7 +61,9 @@ class EngineAdapter:
 
     def __init__(self, registry: ToolRegistry, engine: SecurityEngine | None = None,
                  execution_policy: ExecutionPolicyConfig | None = None, *, enforce_timeouts: bool | None = None):
-        """``enforce_timeouts``: None (default) enforces registry timeouts whenever
+        """An internal part. Programs use ``create_runtime()`` or ``SecurityEngine``.
+
+        ``enforce_timeouts``: None (default) enforces registry timeouts whenever
         the engine accepts deadlines and process isolation is available; True
         requires enforcement (ValueError if impossible); False disables it."""
         self._policy_locked = False
@@ -158,6 +173,8 @@ class EngineAdapter:
                     self.decision_observer(effective_assessment_id, step_id, decision)
                 except Exception:
                     pass  # an observer problem must neither block nor permit an execution
+            if decision.decision is not PolicyDecisionType.ALLOW and decision.reason_code in LEFT_OUT_CODES:
+                raise OperationLeftOut(decision.reason_code, decision.explanation)
             if decision.decision is not PolicyDecisionType.ALLOW:
                 raise PermissionError(f"policy denied {selection.tool_id}.{selection.operation_id}: {decision.reason_code}")
             trusted = trusted_execution_binding(selection.tool_id)
@@ -181,18 +198,29 @@ class EngineAdapter:
             raise PermissionError("execution target snapshot failed its pre-execution integrity check") from exc
         # The engine receives the owned snapshot itself; no caller-owned target or
         # separate mutable scope is passed across the boundary.
-        if self._timeouts_enforced:
-            return self.engine.run_assessment(execution_target, scope=None, scanners=tuple(scanner_ids),
-                                              deadlines=deadlines)
-        return self.engine.run_assessment(execution_target, scope=None, scanners=tuple(scanner_ids))
+        options = {"deadlines": deadlines} if self._timeouts_enforced else {}
+        if _engine_accepts(self.engine, "authorization"):
+            rules = self._policy_engine.operation_rules
+            if rules is None:
+                options["authorization"] = CHECKED_BY_INTERNAL_POLICY
+            else:
+                options.update(authorization=rules.authorization(effective_assessment_id), audit=rules.audit,
+                               entry_point=rules.entry_point, assessment_id=effective_assessment_id)
+        elif self._policy_engine.operation_rules is not None:
+            raise PermissionError("this engine cannot apply the operation rules")
+        return self.engine.run_assessment(execution_target, scope=None, scanners=tuple(scanner_ids), **options)
 
 
 def _engine_accepts_deadlines(engine) -> bool:
+    return _engine_accepts(engine, "deadlines")
+
+
+def _engine_accepts(engine, name: str) -> bool:
     try:
         parameters = inspect.signature(engine.run_assessment).parameters
     except (TypeError, ValueError):
         return False
-    return "deadlines" in parameters or any(item.kind is inspect.Parameter.VAR_KEYWORD
+    return name in parameters or any(item.kind is inspect.Parameter.VAR_KEYWORD
                                             for item in parameters.values())
 
 

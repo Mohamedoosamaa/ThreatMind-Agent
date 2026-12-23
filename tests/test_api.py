@@ -5,6 +5,7 @@ import threading
 
 import pytest
 
+from _authorization import allowed
 from treatmind_security_engine.core import ExecutionStatus, PluginManager, SecurityOrchestrator
 from treatmind_security_engine.scanners.api import SchemathesisScanner, register_api_plugins
 from treatmind_security_engine.targets import APITarget
@@ -42,7 +43,7 @@ def test_local_openapi_json_execution_through_orchestrator(api_server,tmp_path):
     pytest.importorskip("schemathesis")
     spec=tmp_path/"openapi.json";spec.write_text(json.dumps(SPEC),encoding="utf-8")
     target=local_target(spec,api_server,max_cases=2)
-    plugins=register_api_plugins(PluginManager()); result=SecurityOrchestrator(plugins).assess(target)
+    plugins=register_api_plugins(PluginManager()); result=SecurityOrchestrator(plugins,**allowed(tmp_path,approvals=["schemathesis.test_schema"])).assess(target)
     assert len(plugins.names())==1
     assert len(result.executions)==1 and result.executions[0].status is ExecutionStatus.COMPLETED
     assert result.executions[0].tool=="schemathesis"

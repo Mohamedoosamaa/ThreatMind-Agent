@@ -17,6 +17,8 @@ PROVIDER_FALLBACK_REASON_CODES = frozenset({
     # Phase 26: distinct, secret-free classifications of provider failures.
     "provider_auth_failed", "provider_connection_failed", "provider_rate_limited",
     "provider_refused", "provider_busy",
+    # The provider was not contacted: nobody consented, no audit record was possible, or a secret would have been sent.
+    "provider_consent_required", "provider_audit_failed", "provider_secret_blocked",
 })
 
 

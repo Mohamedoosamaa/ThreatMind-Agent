@@ -5,7 +5,9 @@ from importlib.machinery import ModuleSpec
 
 import pytest
 
+from _authorization import allowed
 from treatmind_security_engine.core import ExecutionStatus, PluginManager, SecurityOrchestrator
+from treatmind_security_engine.core.name_resolution import dns_settings
 from treatmind_security_engine.scanners.reconnaissance import (
     CensysScanner, DNSScanner, DomainScanner, IPWhoisScanner, ShodanScanner, WhoisScanner,
     register_reconnaissance_plugins,
@@ -25,7 +27,7 @@ def test_scanner_initialization_and_target_validation(cls, target):
     scanner = cls(); scanner.initialize(target); scanner.validate_target(target)
 
 
-def test_dns_real_adapter_call_and_orchestrator(monkeypatch):
+def test_dns_real_adapter_call_and_orchestrator(monkeypatch, tmp_path):
     class Resolver:
         timeout = lifetime = None
         def resolve(self, name, record, raise_on_no_answer=False):
@@ -44,7 +46,8 @@ def test_dns_real_adapter_call_and_orchestrator(monkeypatch):
     monkeypatch.setitem(sys.modules, "dns", dns); monkeypatch.setitem(sys.modules, "dns.resolver", resolver_mod); monkeypatch.setitem(sys.modules, "dns.exception", exception_mod)
     manager = PluginManager(); manager.register(DNSScanner)
     target = DomainTarget("example.test", "domain", ["example.test"])
-    result = SecurityOrchestrator(manager).assess(target)
+    servers = [name.replace(" ", "-") for name in dns_settings().recipients]
+    result = SecurityOrchestrator(manager, **allowed(tmp_path, consents=servers)).assess(target)
     assert result.executions[0].status is ExecutionStatus.COMPLETED
     assert result.executions[0].findings[0].evidence["A"] == ["192.0.2.4"]
 

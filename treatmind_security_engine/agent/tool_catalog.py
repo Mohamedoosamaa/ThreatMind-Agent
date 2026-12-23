@@ -4,7 +4,7 @@ Each fact has its own field, because they are different questions:
 
 * installation  - are the packages and programs present?
 * configuration - are the required settings and credentials present?
-* policy        - may the engine run this tool automatically?
+* permission    - does it run by itself, or does a person have to answer something first?
 * readiness     - could a run start now?
 * operational   - has the real tool been run under control, in this exact setup, and
                   produced the expected result?
@@ -20,6 +20,7 @@ from time import monotonic
 from typing import Any
 
 from ..policy.engine import ExecutionPolicyConfig
+from ..policy.operation_risk import usual_answer
 from ..registry.models import ToolAvailabilityState
 from ..registry.platform_catalog import tool_profile
 from ..registry.service import ToolRegistry
@@ -72,8 +73,12 @@ class ToolCatalog:
             configuration = "NOT_REQUIRED"
         else:
             configuration = "REQUIRES_CONFIGURATION" if needs_setup else "CONFIGURED"
-        enabled = definition.enabled and all(self.policy.permits(definition.tool_id, item)
-                                             for item in definition.supported_operation_ids)
+        rules = self.policy.operation_rules
+        enabled = definition.enabled and (rules is not None or all(self.policy.permits(definition.tool_id, item)
+                                                                   for item in definition.supported_operation_ids))
+        permission = usual_answer(definition.tool_id)
+        permission["standing_approval"] = bool(rules) and any(
+            f"{definition.tool_id}.{item}" in rules.base.standing for item in definition.supported_operation_ids)
         if installation != "INSTALLED":
             readiness, reason = installation, ("Not available on this operating system." if not platform_supported else
                                                "Missing: " + ", ".join(absent) + ".")
@@ -85,7 +90,7 @@ class ToolCatalog:
             readiness, reason = "DISABLED", ("Installed and configured, but the execution policy does not allow it. Start the "
                                              "dashboard with --enable-operation to allow it.")
         else:
-            readiness, reason = "READY", "Installed, configured and allowed by the execution policy."
+            readiness, reason = "READY", "Installed and configured. " + permission["text"]
         return {
             "tool_id": definition.tool_id, "name": definition.display_name, "description": definition.description,
             "team": profile.team.value if profile else "shared", "category": profile.function if profile else definition.category.value,
@@ -96,7 +101,7 @@ class ToolCatalog:
             "network_access": profile.network if profile else "unknown", "platforms": list(profile.platforms) if profile else [],
             "notes": profile.notes if profile else "", "requirements": requirements, "optional_settings": optional,
             "installation_status": installation, "registration_status": "REGISTERED", "configuration_status": configuration,
-            "policy_status": "ENABLED" if enabled else "DISABLED", "readiness_status": readiness, "readiness_reason": reason,
+            "policy_status": "ENABLED" if enabled else "DISABLED", "permission": permission, "readiness_status": readiness, "readiness_reason": reason,
             "checked_at": availability.inspected_at.isoformat() if availability.inspected_at else None,
             "verification_case": definition.tool_id in CASES,
             "verification_expected": CASES[definition.tool_id].expected if definition.tool_id in CASES else None,
@@ -162,7 +167,7 @@ class ToolCatalog:
                 "verification_failed": count(operational_status="FAILED"), "never_tested": count(operational_status="NEVER_TESTED"),
                 "stale_verification": count(operational_status="NOT_VERIFIED"),
                 "requires_configuration": count(configuration_status="REQUIRES_CONFIGURATION"),
-                "disabled_by_policy": count(policy_status="DISABLED"), "not_installed": count(installation_status="NOT_INSTALLED"),
+                "asks": sum(item["permission"]["answer"] != "run" for item in tools), "disabled_by_policy": count(policy_status="DISABLED"), "not_installed": count(installation_status="NOT_INSTALLED"),
                 "not_supported": count(installation_status="NOT_SUPPORTED"), "running": count(execution_status="RUNNING"),
                 "readiness": names("readiness_status"), "operational_statuses": names("operational_status"),
                 "categories": names("category")}

@@ -6,6 +6,7 @@ import types
 
 import pytest
 
+from _authorization import allowed
 from treatmind_security_engine.core import ExecutionStatus, PluginManager, SecurityOrchestrator
 from treatmind_security_engine.scanners.web import (
     AiohttpScanner, HTMLScanner, HTTPXScanner, MitmproxyScanner, PlaywrightScanner,
@@ -100,12 +101,12 @@ def test_waf_results_parsing():
     assert scanner.parse_results([])["detected"] is None
 
 
-def test_plugin_registration_and_orchestration(local_server, monkeypatch):
+def test_plugin_registration_and_orchestration(local_server, monkeypatch, tmp_path):
     pytest.importorskip("requests")
     # Never inherit a developer's proxy setting in an integration test.
     monkeypatch.delenv("TREATMIND_MITMPROXY_URL", raising=False)
     manager=register_web_plugins(PluginManager()); assert len(manager.names())==8
-    outcome=SecurityOrchestrator(manager).assess(target(local_server+"/"))
+    outcome=SecurityOrchestrator(manager,**allowed(tmp_path,acknowledged=[local_server+"/"])).assess(target(local_server+"/"))
     assert {e.tool for e in outcome.executions}=={"requests","httpx","aiohttp","beautifulsoup4","selenium","playwright","wafw00f","mitmproxy"}
     assert next(e for e in outcome.executions if e.tool=="requests").status is ExecutionStatus.COMPLETED
     mitm_status=next(e for e in outcome.executions if e.tool=="mitmproxy").status

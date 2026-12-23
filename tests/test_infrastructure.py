@@ -6,6 +6,7 @@ import types
 
 import pytest
 
+from _authorization import SharedCalls
 from treatmind_security_engine.core import ExecutionStatus, PluginManager, SecurityOrchestrator
 from treatmind_security_engine.scanners.infrastructure import DockerScanner, ImpacketScanner, LDAPScanner, register_infrastructure_plugins
 from treatmind_security_engine.targets import DockerTarget, NetworkTarget, WindowsTarget
@@ -111,10 +112,10 @@ def test_ldap_configured_connection_failure_remains_failed(monkeypatch):
     assert "ConnectionError" in result.message
 
 
-def test_impacket_explicit_authorization_and_scope_are_both_required(monkeypatch):
+def test_impacket_explicit_authorization_and_scope_are_both_required(monkeypatch,tmp_path):
     pytest.importorskip("impacket")
     constants=__import__("impacket.smbconnection",fromlist=["SMBConnection"])
-    calls=[]
+    calls=SharedCalls(tmp_path/"calls")
     class FakeSMB:
         def __init__(self,*_args,**_kwargs):calls.append("connected")
         def getDialect(self):return constants.SMB2_DIALECT_21
@@ -142,11 +143,11 @@ def test_impacket_explicit_authorization_and_scope_are_both_required(monkeypatch
     assert calls==["connected"]
 
 
-def test_cli_enable_smb_runs_only_for_scoped_target(monkeypatch,capsys):
+def test_cli_enable_smb_runs_only_for_scoped_target(monkeypatch,capsys,tmp_path):
     pytest.importorskip("impacket")
     from treatmind_security_engine import cli
     constants=__import__("impacket.smbconnection",fromlist=["SMBConnection"])
-    calls=[]
+    calls=SharedCalls(tmp_path/"calls")
     class FakeSMB:
         def __init__(self,*_args,**_kwargs):calls.append("connected")
         def getDialect(self):return constants.SMB2_DIALECT_21

@@ -17,6 +17,7 @@ from uuid import uuid4
 from ..core.isolation import isolation_available
 from ..events.models import EventSeverity
 from ..events.service import EventService
+from ..policy.audit import MATCHES
 from ..policy.engine import ExecutionPolicyConfig
 from ..policy.models import PolicyDecisionType
 from ..registry.service import ToolRegistry
@@ -38,6 +39,7 @@ class PlatformService:
     RETENTION_INTERVAL_SECONDS = 3600.0
     MAXIMUM_QUEUED_VERIFICATIONS = 128
     API_FAILURE_WINDOW_SECONDS = 300.0
+    AUDIT_CHECK_SECONDS = 600.0
     REPEATED_EVENT_LIMIT = 20        # per type and minute, so failed requests cannot flood the log
 
     def __init__(self, database: str | Path, registry: ToolRegistry, policy: ExecutionPolicyConfig, *, controller=None,
@@ -45,6 +47,7 @@ class PlatformService:
                  verification_workers: int = 2):
         self.database = Path(database).resolve(strict=True)
         self.registry, self.policy, self.controller = registry, policy, controller
+        self.rules = policy.operation_rules  # None for a dashboard that was built by hand with its own list
         self.allow_external_verification = allow_external_verification
         self.started_at, self._started = _now(), monotonic()
         self.events = EventService(self.database, maximum_events=maximum_events, retention_days=retention_days)
@@ -61,6 +64,7 @@ class PlatformService:
         self._health: dict[str, Any] | None = None
         self._readiness: dict[str, str] | None = None
         self._repeats: dict[str, list[float]] = {}
+        self._audit_chain: tuple[float, str] | None = None
         self._monitor: Thread | None = None
         self._bus_token = None
         self.publish_errors = 0
@@ -160,13 +164,26 @@ class PlatformService:
         self.catalog.invalidate()
         self._check_readiness()
 
+    def rules_status(self) -> dict[str, Any] | None:
+        """What the owner allowed in advance, and where audit records go."""
+        if self.rules is None:
+            return None
+        audit, base = self.rules.audit, self.rules.base
+        return {"standing_approvals": sorted(base.standing), "standing_consents": sorted(base.standing_consents), "own_services": sorted(base.own_services),
+                "audit_records": audit.position()[0] if audit is not None else None,
+                "checkpoint_file": str(audit.checkpoint_file) if audit is not None and audit.checkpoint_file else None}
+
     # ---- verification
     def verifying(self) -> dict[str, str]:
         with self._lock:
             return dict(self._verifying)
 
-    def verify(self, tool_ids: Iterable[str]) -> dict[str, list]:
-        """Queue controlled runs. A tool that cannot run now is refused with the reason."""
+    def verify(self, tool_ids: Iterable[str], *, approve: bool = False, consents: Iterable[str] = ()) -> dict[str, list]:
+        """Queue controlled runs. A tool that cannot run now is refused with the reason.
+
+        ``approve`` and ``consents`` are a person's answers for these runs only. A run without a needed answer is skipped.
+        """
+        consents = tuple(consents)
         accepted, refused = [], []
         for tool_id in dict.fromkeys(tool_ids):
             tool = self.catalog.tool(tool_id)  # unknown tools raise KeyError
@@ -192,11 +209,19 @@ class PlatformService:
                 continue
             correlation_id = f"verification-{uuid4()}"
             self.publish("tool.verification_requested", "verification.runner", tool_id=tool_id, correlation_id=correlation_id)
-            self._workers.submit(self._verify, tool_id, correlation_id)
+            self._workers.submit(self._verify, tool_id, correlation_id, approve, consents)
             accepted.append(tool_id)
         return {"accepted": accepted, "refused": refused}
 
-    def _verify(self, tool_id: str, correlation_id: str) -> None:
+    def _verification_answers(self, tool_id: str, approve: bool, consents: tuple[str, ...]) -> dict[str, Any]:
+        if self.rules is None or self.rules.audit is None:
+            return {}
+        base = self.rules.base
+        operations = [f"{tool_id}.{item}" for item in self.registry.get(tool_id).supported_operation_ids]
+        return {"approvals": [item for item in operations if approve or item in base.standing], "consents": sorted({*consents, *base.standing_consents}),
+                "own_services": sorted(base.own_services), "audit_database": self.rules.audit.database}
+
+    def _verify(self, tool_id: str, correlation_id: str, approve: bool = False, consents: tuple[str, ...] = ()) -> None:
         try:
             with self._lock:
                 self._verifying[tool_id] = "RUNNING"
@@ -204,7 +229,7 @@ class PlatformService:
                          correlation_id=correlation_id)
             try:
                 result = verify_in_subprocess(tool_id, allow_external=self.allow_external_verification,
-                                              cancelled=lambda: self.stopping)
+                                              cancelled=lambda: self.stopping, **self._verification_answers(tool_id, approve, consents))
             except VerificationCancelled:
                 return
             except Exception as exc:
@@ -333,7 +358,24 @@ class PlatformService:
                 return "NOT_VERIFIED", f"'{settings['provider']}' is configured but has not answered a request since the start."
             if used["provider_assisted"]:
                 return "HEALTHY", f"'{settings['provider']}' made the most recent plan."
+            if used["fallback_reason_code"] == "provider_consent_required":
+                return "NOT_VERIFIED", f"'{settings['provider']}' was not contacted for the most recent plan, because nobody consented."
             return "DEGRADED", f"'{settings['provider']}' failed for the most recent plan ({used['fallback_reason_code']}). The built-in rules were used."
+
+        def audit():
+            log = self.rules.audit
+            if log is None:
+                return "FAILED", "No audit records can be written. Operations that need approval, consent or an acknowledgement are not offered."
+            if self._audit_chain is None or monotonic() - self._audit_chain[0] > self.AUDIT_CHECK_SECONDS:
+                self._audit_chain = (monotonic(), log.check_chain())
+            if self._audit_chain[1] != MATCHES:
+                return "FAILED", f"The audit records do not form an unbroken chain: {self._audit_chain[1]}."
+            if log.incomplete:
+                return "FAILED", "An audit record could not be completed. Operations that need one do not start until writing works again."
+            message = f"{log.position()[0]} records, chain unbroken. The log is tamper-evident, not tamper-proof."
+            if log.checkpoint_error:
+                return "DEGRADED", message + f" {log.checkpoint_error}"
+            return "HEALTHY", message
 
         def tools():
             items = self.catalog.tools()
@@ -355,6 +397,8 @@ class PlatformService:
         add("event_log", "Event service", event_log)
         if self.server is not None:
             add("stream", "Live event stream", stream)
+        if assesses and self.rules is not None:
+            add("audit", "Audit records", audit)
         if assesses:
             add("engine", "Assessment engine", engine)
             add("agent", "Agent planner", agent)

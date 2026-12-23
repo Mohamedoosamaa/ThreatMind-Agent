@@ -21,6 +21,9 @@ from .providers import (
     ProviderResponseError,
     ProviderTimeoutError,
     PlanningRequest,
+    credential_was_stopped,
+    guarded_http_client,
+    recipient_address,
 )
 
 SOVEREIGNEG_BASE_URL = "https://backend.sovereigneg.com/v1"
@@ -78,13 +81,23 @@ def _new_client(api_key: str, config: SovereignEGPlannerConfig, sdk=None):
     sdk = _openai_sdk() if sdk is None else sdk
     if sdk is None:
         return None
-    return sdk.OpenAI(api_key=api_key, base_url=SOVEREIGNEG_BASE_URL,
-                      timeout=float(config.request_timeout_seconds), max_retries=config.max_retries)
+    http_client, permitted = guarded_http_client(sdk, float(config.request_timeout_seconds))
+    client = sdk.OpenAI(api_key=api_key, base_url=SOVEREIGNEG_BASE_URL,
+                        timeout=float(config.request_timeout_seconds), max_retries=config.max_retries,
+                        **({"http_client": http_client} if http_client is not None else {}))
+    permitted.append(recipient_address(client, SOVEREIGNEG_BASE_URL))
+    # The library would add OPENAI_ORG_ID and OPENAI_PROJECT_ID as headers. They belong to another company's account.
+    for name in ("organization", "project"):
+        if getattr(client, name, None) is not None:
+            setattr(client, name, None)
+    return client
 
 
 def _classify_exception(exc: BaseException) -> ProviderError:
     if isinstance(exc, ProviderError):
         return exc
+    if credential_was_stopped(exc):
+        return ProviderError("provider_secret_blocked")
     sdk = _openai_sdk()
     if sdk is not None:
         if isinstance(exc, getattr(sdk, "APITimeoutError", ())):
@@ -135,6 +148,10 @@ class SovereignEGPlannerProvider:
             if client is None:
                 raise RuntimeError("SovereignEG provider requires the optional 'sovereigneg' extra")
         self._client = client
+
+    @property
+    def recipient_url(self) -> str:
+        return recipient_address(self._client, SOVEREIGNEG_BASE_URL)
 
     def describe(self) -> dict[str, Any]:
         """Return non-secret provider settings for status displays."""

@@ -194,7 +194,7 @@ _ROWS = (
          notes="Install in its own environment; its pinned dependencies conflict with other tools."),
     _row("config-audit", "Configuration audit", "Check sshd, Dockerfile, and nginx settings for weak values.", ("config",),
          "audit_configuration", BLUE, "Hardening", "built_in"),
-    _row("lynis", "Host hardening audit", "Audit this host with Lynis. Nothing is changed.", ("host",), "audit_host", BLUE,
+    _row("lynis", "Host hardening audit", "Audit this host with Lynis.", ("host",), "audit_host", BLUE,
          "Hardening", "executable", safety=RESTRICTED, executables=("lynis",), timeout=300, platforms=_POSIX,
          notes="Restricted because it inspects the whole host and takes about a minute."),
     _row("pip-audit", "Dependency audit", "Check pinned Python dependencies against published advisories.", ("manifest",),
@@ -204,6 +204,56 @@ _ROWS = (
     _row("x509-audit", "Certificate audit", "Check a certificate for expiry and weak cryptography.", ("certificate",),
          "audit_certificate", BLUE, "Hardening", "python_library", ("cryptography",), distribution="cryptography"),
 )
+
+
+@dataclass(frozen=True)
+class OperationBehavior:
+    """Reviewed facts about what an operation does. They decide about approval and consent, never the tool's name.
+
+    ``limit``      what really limits it while it runs: kernel, library, browser or arguments
+    ``contact``    none, this_machine, target or service
+    ``always_ask`` reasons that hold for every run
+    ``check_acts`` its dependency check already starts or contacts something, so the decision comes first
+    """
+    limit: str
+    contact: str = "none"
+    always_ask: tuple[str, ...] = ()
+    check_acts: bool = False
+
+
+_FILE = OperationBehavior("kernel")
+_MACHINE = OperationBehavior("kernel", "this_machine")
+_WEB = OperationBehavior("library", "target")
+_SERVICE = OperationBehavior("library", "service")
+OPERATION_BEHAVIOR = MappingProxyType({
+    **{tool: _FILE for tool in (
+        "netaddr", "domain", "passlib", "bcrypt", "argon2-cffi", "pyjwt", "python-jose", "pefile", "lief", "capstone", "keystone", "ropper",
+        "pwntools", "angr", "unicorn", "construct", "dpkt", "scapy", "pyshark", "capture-anomaly", "suricata", "yara", "yara-x",
+        "file-triage", "oletools", "ioc-match", "sigma", "log-analysis", "file-integrity", "cloudtrail", "checkov", "config-audit",
+        "x509-audit", "volatility3")},
+    "host-monitor": _MACHINE, "netifaces": _MACHINE,
+    **{tool: _WEB for tool in ("requests", "httpx", "aiohttp", "beautifulsoup4", "impacket", "ldap3", "schemathesis")},
+    "playwright": OperationBehavior("browser", "target"),
+    **{tool: _SERVICE for tool in ("whois", "ipwhois", "shodan", "censys", "virustotal", "abuseipdb", "misp", "elasticsearch", "splunk", "dns")},
+    # Consent for its one recipient is enough, although only its arguments limit it.
+    "pip-audit": OperationBehavior("arguments", "service"),
+    "nmap": OperationBehavior("arguments", "target"),
+    "wafw00f": OperationBehavior("arguments", "target", (
+        "It sends attack strings: script injection, SQL injection and path traversal.",)),
+    "selenium": OperationBehavior("arguments", "target", (
+        "It runs the page's code, which chooses its own requests. TreatMind cannot block requests that this code sends to the authorized host.",)),
+    "mitmproxy": OperationBehavior("arguments", "target", (
+        "The request is sent by your proxy program. TreatMind limits only what it sends to the proxy.",)),
+    "docker": OperationBehavior("arguments", "this_machine", (
+        "It reads container settings through the Docker service, which has wide rights on this machine.",), check_acts=True),
+    "frida": OperationBehavior("arguments", "this_machine", (
+        "It reads the list of all processes, leaves an identity file in the home folder, unpacks a helper and tries the message bus and the "
+        "USB service.",), check_acts=True),
+    "lynis": OperationBehavior("arguments", "this_machine", (
+        "It inspects the whole machine and starts thousands of small programs with the rights of the current user. As administrator it writes "
+        "to system folders.",)),
+})
+
 
 PLATFORM_TOOL_BINDINGS = tuple((definition, scanner_id) for definition, scanner_id, _ in _ROWS)
 BLUE_TEAM_SCANNER_IDS = frozenset(scanner_id for definition, scanner_id, _ in _ROWS
@@ -233,6 +283,10 @@ TOOL_PROFILES = MappingProxyType({item.tool_id: item for item in (*_CORE_PROFILE
 
 def tool_profile(tool_id: str) -> ToolProfile | None:
     return TOOL_PROFILES.get(tool_id)
+
+
+def operation_behavior(tool_id: str) -> OperationBehavior | None:
+    return OPERATION_BEHAVIOR.get(tool_id)
 
 
 def platform_probes():

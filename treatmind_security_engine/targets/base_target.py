@@ -63,6 +63,26 @@ class NetworkTarget(BaseTarget):
             return self.identifier == rule.strip()
 
 
+def web_scope_covers(scope, url: str, own_address: str) -> bool:
+    """Whether host and port of ``url`` are covered.
+
+    An entry with a port covers that port. An entry without one covers only the port of ``own_address``,
+    the address that a person entered, because another port is often another application.
+    """
+    def host_and_port(text):
+        parts = urlparse(text if "://" in text else "//" + text)
+        return (parts.hostname or "").casefold().rstrip("."), parts.port, parts.scheme
+    try:
+        host, port, scheme = host_and_port(url)
+        port = port or {"http": 80, "https": 443}.get(scheme)
+        _, own_port, own_scheme = host_and_port(own_address)
+        own_port = own_port or {"http": 80, "https": 443}.get(own_scheme)
+        return bool(host) and any(host == entry_host and port == (entry_port or own_port)
+                                  for entry_host, entry_port, _ in map(host_and_port, scope))
+    except ValueError:
+        return False
+
+
 @dataclass
 class WebTarget(BaseTarget):
     target_type: str = "web"
@@ -78,12 +98,7 @@ class WebTarget(BaseTarget):
         super().validate()
 
     def scope_matches(self, rule: str) -> bool:
-        try:
-            host = urlparse(self.identifier).hostname or ""
-            authorized = urlparse(rule if "://" in rule else "https://" + rule).hostname or ""
-            return host.casefold() == authorized.casefold()
-        except ValueError:
-            return False
+        return web_scope_covers([rule], self.identifier, self.identifier)
 
 
 @dataclass
@@ -133,9 +148,8 @@ class APITarget(WebTarget):
         super(WebTarget, self).validate()
 
     def scope_matches(self, rule: str) -> bool:
-        endpoint = urlparse(self.base_url or (self.identifier if "://" in self.identifier else "")).hostname or ""
-        allowed = urlparse(rule if "://" in rule else "https://" + rule).hostname or ""
-        return endpoint.casefold() == allowed.casefold()
+        endpoint = self.base_url or (self.identifier if "://" in self.identifier else "")
+        return web_scope_covers([rule], endpoint, endpoint)
 
 
 @dataclass

@@ -6,6 +6,7 @@ from treatmind_security_engine.core import (
     FindingDeduplicator, FindingNormalizer, PluginManager, RiskAssessmentEngine,
     SecurityOrchestrator, Severity, ToolExecution,
 )
+from treatmind_security_engine.policy import DeclaredBehavior
 from treatmind_security_engine.targets import NetworkTarget
 
 
@@ -176,12 +177,14 @@ def test_execution_statuses_partial_coverage_and_cleanup_failure_are_reported():
     class Complete(BaseScanner):
         name = "complete"
         supported_target_types = {"network"}
+        declared_behavior = DeclaredBehavior(network=False)
         def run_scan(self):
             return ToolExecution(self.name, ExecutionStatus.COMPLETED, findings=[finding("Observed", "Evidence available.", self.name, {"host": self.target.identifier})])
 
     class Broken(BaseScanner):
         name = "broken"
         supported_target_types = {"network"}
+        declared_behavior = DeclaredBehavior(network=False)
         def run_scan(self): raise RuntimeError("controlled scanner error")
 
     class ConstructorBroken(Complete):
@@ -238,6 +241,7 @@ def test_cli_json_and_summary_show_consolidated_assessment(monkeypatch, tmp_path
     class CliScanner(BaseScanner):
         name = "cli-test"
         supported_target_types = {"network"}
+        declared_behavior = DeclaredBehavior(network=False)
         def run_scan(self):
             return ToolExecution(self.name, ExecutionStatus.COMPLETED, findings=[finding("CLI finding", "Controlled CLI evidence.", self.name, {"host": self.target.identifier, "port": 443})])
 

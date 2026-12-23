@@ -19,6 +19,8 @@ _network_guard.install()
 
 _HYPOTHESIS_DIR = tempfile.mkdtemp(prefix="treatmind-hypothesis-")
 os.environ.setdefault("HYPOTHESIS_STORAGE_DIRECTORY", _HYPOTHESIS_DIR)
+# The command line writes audit records by default. Tests must not write them into the working directory.
+os.environ["TREATMIND_AUDIT_DATABASE"] = os.path.join(_HYPOTHESIS_DIR, "audit.db")
 
 
 def pytest_unconfigure(config):

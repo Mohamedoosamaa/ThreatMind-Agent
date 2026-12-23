@@ -96,10 +96,11 @@ def test_verification_runs_in_a_separate_process():
 
 
 @pytest.mark.parametrize("tool,module", [("angr", "angr"), ("unicorn", "unicorn"), ("pyshark", "pyshark"), ("wafw00f", "wafw00f")])
-def test_regressions_found_by_verification(tool, module):
+def test_regressions_found_by_verification(tool, module, tmp_path):
     """angr/unicorn could not start their worker under a deadline; pyshark lost packets; wafw00f invented a firewall."""
     pytest.importorskip(module)
-    result = verify_in_subprocess(tool)
+    operation = build_platform_tool_registry().get(tool).supported_operation_ids[0]
+    result = verify_in_subprocess(tool, approvals=[f"{tool}.{operation}"], audit_database=tmp_path / "audit.db")
     if result.outcome == SKIPPED:
         pytest.skip(result.reason)
     assert result.outcome == VERIFIED, result.reason

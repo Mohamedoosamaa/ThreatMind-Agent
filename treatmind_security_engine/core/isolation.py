@@ -76,7 +76,7 @@ class ScannerDeadline:
                 raise ValueError(f"{name} must be between 0 and 3600 seconds")
 
 
-def _child_main(scanner, connection, start_gate=None) -> None:
+def _child_main(scanner, connection, start_gate=None, limits=None) -> None:
     # A new process group lets the parent terminate helper programs too.
     if hasattr(os, "setsid"):
         try:
@@ -95,7 +95,19 @@ def _child_main(scanner, connection, start_gate=None) -> None:
     multiprocessing.current_process().daemon = False
     message = None
     try:
+        if limits is not None:
+            # From here on this process and what it starts are limited for good. A failure means that nothing runs.
+            from . import run_guard
+            run_guard.apply(limits)
+            scanner.apply_limits(limits)
         execution = attach_collected_details(scanner, scanner.run_scan())
+        stopped = run_guard.blocked() if limits is not None else ()
+        if stopped and isinstance(execution, ToolExecution):
+            execution.details = {**(execution.details or {}), "stopped_attempts": list(stopped)}
+            execution.status = ExecutionStatus.FAILED
+            execution.message = ("The tool left its authorized behavior and was stopped: " + "; ".join(stopped))[:600]
+        if limits is not None and run_guard.refused_helpers() and isinstance(execution, ToolExecution):
+            execution.details = {**(execution.details or {}), "refused_helpers": list(run_guard.refused_helpers())}
         message = ("ok", execution)
     except BaseException as exc:  # reported, never re-raised across the boundary
         message = ("error", type(exc).__name__, str(exc)[:500])
@@ -453,8 +465,8 @@ def _run_windows_isolated(scanner, deadline: ScannerDeadline, context, name: str
     return result
 
 
-def run_scan_isolated(scanner, deadline: ScannerDeadline, *, start_method: str | None = None) -> ToolExecution:
-    """Run ``scanner.run_scan()`` in a child process bounded by ``deadline``."""
+def run_scan_isolated(scanner, deadline: ScannerDeadline, *, start_method: str | None = None, limits=None) -> ToolExecution:
+    """Run ``scanner.run_scan()`` in a child process bounded by ``deadline``, and by ``limits`` (``run_guard.RunLimits``) if given."""
     if not isinstance(deadline, ScannerDeadline):
         raise TypeError("deadline must be a ScannerDeadline")
     method = start_method or default_start_method()
@@ -476,10 +488,13 @@ def run_scan_isolated(scanner, deadline: ScannerDeadline, *, start_method: str |
                                  details={"isolation": method, "isolation_error": type(exc).__name__,
                                           "outcome_certainty": "not_started"})
     if os.name == "nt":
+        if limits is not None:
+            return ToolExecution(name, ExecutionStatus.NOT_SUPPORTED, "The limit for this operation does not exist on Windows; it was not started.",
+                                 details={"isolation": method, "outcome_certainty": "not_started"})
         return _run_windows_isolated(scanner, deadline, context, name)
     receiver, sender = context.Pipe(duplex=False)
-    process = context.Process(target=_child_main, args=(scanner, sender), name=f"treatmind-scan-{name}",
-                              daemon=True)
+    process = context.Process(target=_child_main, args=(scanner, sender) if limits is None else (scanner, sender, None, limits),
+                              name=f"treatmind-scan-{name}", daemon=True)
     started = time.monotonic()
     try:
         process.start()

@@ -36,6 +36,10 @@ class EngineConfig:
     """Optional dependencies/configuration for a SecurityEngine instance."""
     plugin_manager: PluginManager | None = None
     scope_manager: ScopeManager | None = None
+    # Standing entries, own services and the question function for every assessment (``policy.Authorization``).
+    authorization: Any = None
+    # Where audit records go (``policy.AuditLog``). Operations that need a record do not run without it.
+    audit: Any = None
 
 
 class SecurityEngine:
@@ -49,8 +53,13 @@ class SecurityEngine:
             raise TypeError("config.plugin_manager must be a PluginManager")
 
     def run_assessment(self, target: Any, scope: Iterable[str] | None = None,
-                       scanners: Iterable[str] | None = None, *, deadlines=None):
+                       scanners: Iterable[str] | None = None, *, deadlines=None, authorization=None, audit=None,
+                       entry_point: str = "library", assessment_id: str | None = None):
         """Run one scoped assessment and return the existing AssessmentResult.
+
+        Every operation passes the operation rules. ``authorization`` holds the approvals, consents and acknowledged
+        requests for this assessment only, and ``audit`` the destination of their records. What is not allowed is left
+        out and named in the result with status SKIPPED and ``details["left_out"]``.
 
         ``deadlines`` optionally maps scanner names to ``ScannerDeadline`` values;
         those scanners run in an isolated process stopped at the deadline.
@@ -67,7 +76,11 @@ class SecurityEngine:
                 candidate = copy.copy(target)
                 candidate.authorized_scope = requested_scope
         manager = self.plugin_manager.select(scanners) if scanners is not None else self._implicit_plugins(candidate)
-        return SecurityOrchestrator(manager, self.config.scope_manager, deadlines=deadlines).assess(candidate)
+        if authorization is None and self.config.authorization is not None:
+            authorization = self.config.authorization.for_new_assessment()
+        return SecurityOrchestrator(manager, self.config.scope_manager, deadlines=deadlines, authorization=authorization,
+                                    audit=audit if audit is not None else self.config.audit, entry_point=entry_point,
+                                    ).assess(candidate, assessment_id=assessment_id)
 
     def _implicit_plugins(self, target) -> PluginManager:
         """Plugins to run when the caller names none.

@@ -1283,9 +1283,14 @@ def main(argv: list[str] | None = None) -> int:
                     help="confirm a local filesystem when the host cannot identify it")
 
     parser.add_argument("--enable-nmap", action="store_true",
-                    help="also allow the restricted Nmap scan operation")
+                    help="standing approval for Nmap scans; the same as --enable-operation nmap.scan_network")
     parser.add_argument("--enable-operation", action="append", default=[], metavar="TOOL.OPERATION",
-                    help="also allow one restricted operation, for example whois.lookup_registration; repeat for more")
+                    help="standing approval for one operation, for example nmap.scan_network; it runs without a question "
+                         "in every assessment. It replaces no consent and no acknowledged request; repeat for more")
+    parser.add_argument("--standing-consent", action="append", default=[], metavar="RECIPIENT",
+                    help="consent in advance to send data to one recipient, for example api.shodan.io; repeat for more")
+    parser.add_argument("--own-service", action="append", default=[], metavar="HOST",
+                    help="mark a service, DNS server or proxy as your own; it is still shown and recorded; repeat for more")
     parser.add_argument("--evidence-directory",
                     help="directory whose files may be assessed (logs, captures, binaries, configuration)")
     parser.add_argument("--allow-external-verification", action="store_true",
@@ -1298,28 +1303,40 @@ def main(argv: list[str] | None = None) -> int:
         print("Dashboard configuration error: TREATMIND_DASHBOARD_TOKEN must contain 32-256 ASCII characters",
               file=sys.stderr)
         return 2
-    repository = controller = server = platform = None
+    repository = controller = server = platform = audit = None
     try:
         from .dashboard_control import RuntimeDashboardController
         from .engine_adapter import EngineAdapter
         from .runtime import AgentRuntime, AssessmentLifecycleManager, EventBus, SQLiteAssessmentRepository
         from ..engine import SecurityEngine
         from ..registry.availability import ToolAvailabilityInspector
-        from ..registry.defaults import platform_safe_execution_operations
+        from ..cli import own_services
+        from ..core.credentials import protect_logs
+        from ..policy.approvals import Authorization
+        from ..policy.audit import CHECKPOINT_ENV, AuditError, AuditLog
+        from ..policy.operation_risk import OperationRules
         from ..registry.platform_catalog import build_platform_tool_registry, platform_probes
         from .platform_service import PlatformService
 
+        protect_logs()
         repository = SQLiteAssessmentRepository(args.database,
                                                 local_filesystem_confirmed=args.confirm_local_filesystem)
         event_bus = EventBus(repository)
         lifecycle = AssessmentLifecycleManager(event_bus)
         registry = build_platform_tool_registry(ToolAvailabilityInspector(platform_probes(), cache_ttl_seconds=30.0))
-        # Reviewed read-only operations, plus exactly the restricted ones named on the command line.
+        # Every tool is offered. The rules decide by what an operation does; the named ones have a standing approval.
         requested = [tuple(item.partition(".")[::2]) for item in args.enable_operation]
         if args.enable_nmap:
             requested.append(("nmap", "scan_network"))
-        execution_policy = ExecutionPolicyConfig(
-            enabled_operations=tuple(dict.fromkeys((*platform_safe_execution_operations(), *requested))))
+        requested = tuple(dict.fromkeys(requested))
+        try:
+            audit = AuditLog(args.database, checkpoint_file=os.environ.get(CHECKPOINT_ENV) or None)
+        except AuditError as exc:
+            print(f"No audit records: {exc} Operations that need approval or consent are not offered.", file=sys.stderr)
+        rules = OperationRules(audit, Authorization(actor="dashboard operator", standing=[".".join(item) for item in requested],
+                                                    standing_consents=args.standing_consent, own_services=own_services(args.own_service)),
+                               entry_point="dashboard")
+        execution_policy = ExecutionPolicyConfig(enabled_operations=requested, operation_rules=rules)
 
         planner = build_planner_from_environment(registry, execution_policy=execution_policy)
         adapter = EngineAdapter(registry, SecurityEngine(), execution_policy=execution_policy)
@@ -1343,6 +1360,8 @@ def main(argv: list[str] | None = None) -> int:
             controller.close()
         if platform is not None:
             platform.close()
+        if audit is not None:
+            audit.close()
         if repository is not None:
             repository.close()
         return 2
@@ -1372,6 +1391,8 @@ def main(argv: list[str] | None = None) -> int:
             server.server_close()
         elif controller is not None:
             controller.close()
+        if audit is not None:
+            audit.close()
         if repository is not None:
             repository.close()
 

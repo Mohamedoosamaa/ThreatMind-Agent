@@ -42,6 +42,8 @@ class NmapScanner(NetworkScanner):
     profiles = {
         "discovery": "-sn -T2",
         "safe": "-sT -sV -T2 --top-ports 100",
+        # Without version detection, which sends requests of its own to open ports.
+        "connect": "-sT -T2 --top-ports 100",
         # Explicit opt-in to all TCP ports, with connect/version detection and
         # conservative timing. No NSE scripts, UDP scan, or evasion options.
         "full_safe": "-sT -sV -T2 -p-",
@@ -124,6 +126,7 @@ class NmapScanner(NetworkScanner):
         defaults = {
             "discovery": (min(1800, 60 + additional_hosts), 30),
             "safe": (min(1800, 120 + additional_hosts * 3), 120),
+            "connect": (min(1800, 120 + additional_hosts * 3), 120),
             "full_safe": (min(1800, 900 + min(additional_hosts, 75) * 12), 600),
         }
         if self.profile == "custom":
@@ -144,7 +147,7 @@ class NmapScanner(NetworkScanner):
 
     def scan_configuration(self):
         if self.profile not in self.profiles:
-            raise ValueError("profile must be 'discovery', 'safe', 'full_safe', or 'custom'")
+            raise ValueError("profile must be 'discovery', 'safe', 'connect', 'full_safe', or 'custom'")
         if self.profile == "custom":
             ports = self.normalize_ports(self.ports)
             arguments = f"{self.profiles[self.profile]} -p {ports}"
@@ -153,7 +156,7 @@ class NmapScanner(NetworkScanner):
             if self.ports not in (None, ""):
                 raise ValueError("--ports can only be used with --nmap-profile custom")
             arguments = self.profiles[self.profile]
-            selection = {"discovery": "host discovery only", "safe": "top 100 TCP ports", "full_safe": "TCP ports 1-65535"}[self.profile]
+            selection = {"discovery": "host discovery only", "safe": "top 100 TCP ports", "connect": "top 100 TCP ports", "full_safe": "TCP ports 1-65535"}[self.profile]
         process_timeout, host_timeout = self._timeouts()
         return {"profile": self.profile, "port_selection": selection, "arguments": arguments,
                 "target_host_count": min(ipaddress.ip_network(self.target.identifier, strict=False).num_addresses,
@@ -185,7 +188,8 @@ class NmapScanner(NetworkScanner):
             import nmap
             scanner = nmap.PortScanner()
             config = self.scan_configuration()
-            args = f"{config['arguments']} --host-timeout {config['host_timeout_seconds']}s"
+            # -n: no name lookups of the scanned addresses.
+            args = f"-n {config['arguments']} --host-timeout {config['host_timeout_seconds']}s"
             try:
                 scan_result = scanner.scan(hosts=self.target.identifier, arguments=args,
                                            timeout=config["process_timeout_seconds"])

@@ -316,6 +316,11 @@ class PwntoolsAnalyzer(BinaryScanner):
         started = time.perf_counter()
         try:
             self.validate_target(self.target)
+            try:
+                import pwnlib.update
+                pwnlib.update.disabled = True  # it would ask pypi.org for a newer version once a week
+            except ImportError:
+                pass
             from pwn import ELF
             elf = ELF(self.target.identifier, checksec=False)
             symbols = list(elf.symbols.items())[:2000]

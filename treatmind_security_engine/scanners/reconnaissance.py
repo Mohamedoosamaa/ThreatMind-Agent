@@ -174,7 +174,11 @@ class ShodanScanner(ReconScanner):
             info = api.host(self.target.identifier)
             return self._result({"ip_str": info.get("ip_str"), "org": info.get("org"), "isp": info.get("isp"), "country_name": info.get("country_name"), "ports": info.get("ports", []), "hostnames": info.get("hostnames", []), "services": [{"port": s.get("port"), "transport": s.get("transport"), "product": s.get("product"), "version": s.get("version"), "data": s.get("data"), "vulns": s.get("vulns")} for s in info.get("data", [])]})
         except shodan.APIError as exc:
-            return ToolExecution(self.name, ExecutionStatus.FAILED, f"Shodan API request failed: {str(exc)[:200]}")
+            # The service's own text can repeat the key, so only a fixed reason is returned.
+            text = str(exc).casefold()
+            reason = ("key_rejected" if "api key" in text else "access_denied" if "403" in text or "denied" in text else
+                      "no_information" if "no information" in text else "connection_failed" if "unable to connect" in text else "request_failed")
+            return ToolExecution(self.name, ExecutionStatus.FAILED, f"Shodan API request failed: {reason}.")
         except Exception as exc:
             return ToolExecution(self.name, ExecutionStatus.FAILED, f"Shodan request failed: {type(exc).__name__}")
 

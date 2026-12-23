@@ -1,12 +1,14 @@
 import pytest
 
 from treatmind_security_engine.core import BaseScanner, ExecutionStatus, Finding, PluginManager, SecurityOrchestrator, Severity, ToolExecution
+from treatmind_security_engine.policy import DeclaredBehavior
 from treatmind_security_engine.targets import NetworkTarget, WebTarget
 
 
 class ExampleScanner(BaseScanner):
     name = "example"
     supported_target_types = {"network"}
+    declared_behavior = DeclaredBehavior(network=False)
     def run_scan(self):
         return ToolExecution(self.name, ExecutionStatus.COMPLETED, findings=[
             Finding("Observed service", "Example evidence", self.target.target_id, self.name, Severity.INFORMATIONAL)

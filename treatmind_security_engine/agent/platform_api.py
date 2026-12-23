@@ -130,11 +130,17 @@ class PlatformAPI:
                         raise ApiError(400, "tool_ids must be a list of 1 to 128 tool ids.")
                     return 202, self.platform.verify(names)
                 case ["tools", tool_id, "verify"]:
-                    _fields(body, ())
-                    result = self.platform.verify([validate_identifier(tool_id, "tool_id")])
+                    _fields(body, ("approve", "consents"))
+                    consents = body.get("consents", [])
+                    if not isinstance(body.get("approve", False), bool) or not isinstance(consents, list) or len(consents) > 16 or any(
+                            not isinstance(item, str) or not 0 < len(item) <= 300 for item in consents):
+                        raise ApiError(400, "approve must be true or false, and consents a list of recipients.")
+                    result = self.platform.verify([validate_identifier(tool_id, "tool_id")], approve=body.get("approve", False), consents=consents)
                     if result["refused"]:
                         raise ApiError(409, result["refused"][0]["reason"])
                     return 202, result
+                case ["assessments", "preview"]:
+                    return 200, self._controller().preview(body)
                 case ["assessments"]:
                     return 202, {"assessment_id": self._controller().start(body), "state": "READY"}
                 case ["assessments", assessment_id, "cancel"]:
@@ -362,8 +368,9 @@ class PlatformAPI:
                                                            "required": False, "tools": []})
                 entry["tools"].append(tool["name"])
         return {
-            "policy": {**self.platform.policy.to_dict(),
-                       "disabled_operations": [{"tool_id": item.tool_id, "operation_id": operation} for item in self.platform.registry.definitions()
+            "policy": {**self.platform.policy.to_dict(), "rules": self.platform.rules_status(),
+                       "disabled_operations": [] if self.platform.rules is not None else [
+                                               {"tool_id": item.tool_id, "operation_id": operation} for item in self.platform.registry.definitions()
                                                for operation in item.supported_operation_ids
                                                if not self.platform.policy.permits(item.tool_id, operation)]},
             "planner": self.platform.planner_status(),

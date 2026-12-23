@@ -22,7 +22,7 @@ from ..events.service import append_agent_event, ensure_event_log
 from ..policy.engine import AssessmentContext
 from ..targets.base_target import BaseTarget
 from .coverage import CoverageReport, ExecutionOutcome
-from .engine_adapter import EngineAdapter, ToolSelection
+from .engine_adapter import EngineAdapter, OperationLeftOut, ToolSelection
 from .fallback import FallbackOutcome
 from .evidence import EvidenceRecord, EvidenceReference, MAX_EVIDENCE_BYTES, execution_evidence
 from .models import AgentPlan, TargetReference
@@ -1231,7 +1231,19 @@ class AgentRuntime:
         except Exception:
             self.observer_errors += 1  # reported by system health; it never changes an assessment's outcome
 
-    def prepare(self, target: BaseTarget, objective: str, assessment_id: str | None = None) -> PreparedAssessment:
+    @property
+    def operation_rules(self):
+        """The rules in force, or None when the parts were built by hand with their own list."""
+        return self.adapter.policy_engine.operation_rules
+
+    def prepare(self, target: BaseTarget, objective: str, assessment_id: str | None = None, *,
+                authorization=None) -> PreparedAssessment:
+        """Plan an assessment. ``authorization`` (``policy.Authorization``) holds what a person allowed for this one only."""
+        if authorization is not None:
+            if self.operation_rules is None:
+                raise ValueError("this runtime has no operation rules; build it with create_runtime()")
+            assessment_id = assessment_id or "assessment-" + str(uuid4())
+            self.operation_rules.register(assessment_id, authorization)
         with self.repository.active_operation():
             return self._prepare(target, objective, assessment_id)
 
@@ -1345,8 +1357,12 @@ class AgentRuntime:
         self._record_coverage(assessment_id, report)
 
     def execute(self, assessment_id: str, target: BaseTarget, plan: AgentPlan | None = None) -> AssessmentExecution:
-        with self.repository.active_operation():
-            return self._execute(assessment_id, target, plan)
+        try:
+            with self.repository.active_operation():
+                return self._execute(assessment_id, target, plan)
+        finally:
+            if self.operation_rules is not None:
+                self.operation_rules.forget(assessment_id)
 
     def _execute(self, assessment_id: str, target: BaseTarget, plan: AgentPlan | None = None) -> AssessmentExecution:
         record = self.repository.get_assessment(assessment_id)
@@ -1379,6 +1395,14 @@ class AgentRuntime:
                             execution_target, [ToolSelection(step.tool_id, step.operation_id, assessment_id, step.step_id)],
                             assessment_id=assessment_id)
                         results.append(result)
+                    except OperationLeftOut as exc:
+                        # An approval expired, or a setting changed after planning. Nothing was started.
+                        declined_runs += 1
+                        self.event_bus.emit(assessment_id, EventType.TOOL_SKIPPED,
+                                            {"step_id": step.step_id, "status": "SKIPPED", "reason_code": exc.reason_code,
+                                             "outcome_certainty": "not_started", "automatic_retry": False, "recovery": "approval_required"},
+                                            tool_id=step.tool_id, severity=EventSeverity.WARNING)
+                        continue
                     except Exception as exc:
                         # The engine may have partially executed; never retry or fall back automatically.
                         self.event_bus.emit(assessment_id, EventType.TOOL_FAILED,
@@ -1410,6 +1434,12 @@ class AgentRuntime:
                         if declined:
                             payload["recovery"] = "not_required"
                         details = getattr(execution, "details", None) or {}
+                        if details.get("left_out"):
+                            payload.update(reason_code=str(details["left_out"])[:64], recovery="approval_required")
+                        if isinstance(details.get("control"), dict):
+                            payload["control"] = {"limit": str(details["control"].get("limit"))[:32], "audit": str(details["control"].get("audit"))[:40]}
+                        if details.get("stopped_attempts"):
+                            payload["stopped_attempts"] = [str(item)[:200] for item in details["stopped_attempts"][:10]]
                         if details.get("timeout_enforced") is True:
                             payload["timeout_enforced"] = True
                             payload["timed_out"] = details.get("timed_out") is True
@@ -1492,3 +1522,42 @@ class AgentRuntime:
             # Persistence failure must remain visible to the caller; never claim the
             # assessment was successfully recorded as failed.
             raise
+
+
+def create_runtime(database, *, audit=None, authorization=None, execution_policy=None, planner_provider=None, registry=None,
+                   local_filesystem_confirmed: bool = False, entry_point: str = "library") -> AgentRuntime:
+    """The agent for programs, with all registered tools under the operation rules. A supported entry point.
+
+    ``audit``            ``policy.AuditLog`` for the mandatory records. Without it, operations that need one are left out.
+    ``authorization``    ``policy.Authorization`` with standing entries, own services or a question function, for every
+                         assessment. Answers for one assessment go to ``runtime.prepare(..., authorization=...)``.
+    ``execution_policy`` a list of operations that the program's author allows in advance. It replaces no consent and
+                         hides no other tool.
+    ``planner_provider`` an AI provider that may choose among permitted steps. Each request needs consent and a record.
+    """
+    from ..engine import SecurityEngine
+    from ..policy.approvals import Authorization
+    from ..policy.engine import ExecutionPolicyConfig
+    from ..policy.operation_risk import OperationRules
+    from ..registry.availability import ToolAvailabilityInspector
+    from ..registry.platform_catalog import build_platform_tool_registry, platform_probes
+    from .provider_planner import LLMPlanner
+    base = authorization or Authorization()
+    if not isinstance(base, Authorization):
+        raise TypeError("authorization must be an Authorization")
+    if base.has_single_answers:
+        raise ValueError("approvals, consents and acknowledged requests are valid for one assessment; pass them to runtime.prepare()")
+    listed: tuple = ()
+    if execution_policy is not None:
+        if not isinstance(execution_policy, ExecutionPolicyConfig):
+            raise TypeError("execution_policy must be an ExecutionPolicyConfig")
+        listed = execution_policy.enabled_operations
+        base = Authorization(actor=base.actor, standing=(*base.standing, *(".".join(item) for item in listed)), ask=base.ask,
+                             standing_consents=base.standing_consents, own_services=base.own_services)
+    policy = ExecutionPolicyConfig(listed, operation_rules=OperationRules(audit, base, entry_point=entry_point))
+    registry = registry or build_platform_tool_registry(ToolAvailabilityInspector(platform_probes(), cache_ttl_seconds=30.0))
+    planner = (DeterministicPlanner(registry, execution_policy=policy) if planner_provider is None else
+               LLMPlanner(registry, planner_provider, execution_policy=policy))
+    adapter = EngineAdapter(registry, SecurityEngine(), execution_policy=policy)
+    repository = SQLiteAssessmentRepository(database, local_filesystem_confirmed=local_filesystem_confirmed)
+    return AgentRuntime(AssessmentLifecycleManager(EventBus(repository)), planner, adapter)
