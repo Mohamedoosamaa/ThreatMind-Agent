@@ -13,6 +13,7 @@ from uuid import uuid4
 
 from .runtime import AgentRuntime, AssessmentState
 from ..core import credentials
+from ..core.private_files import private_directory
 from ..policy.approvals import APPROVAL_SECONDS, REQUEST_RISK, TEXT_VERSION, Approval
 from ..policy.engine import AssessmentContext
 from ..targets import (ArtifactTarget, AuthenticationTarget, BinaryTarget, CaptureTarget, CertificateTarget, ConfigTarget,
@@ -297,10 +298,10 @@ class RuntimeDashboardController:
                 references.append(EvidenceReference(
                     event.payload["evidence_id"], assessment_id, event.tool_id,
                     event.payload["sha256"], event.payload["byte_size"], event.timestamp))
-        self.report_output_dir.mkdir(parents=True, exist_ok=True)
+        private_directory(self.report_output_dir)
         report_root = self.report_output_dir.resolve(strict=True)
         assessment_dir = report_root / assessment_id
-        assessment_dir.mkdir(parents=True, exist_ok=True)
+        private_directory(assessment_dir)
         assessment_dir = assessment_dir.resolve(strict=True)
         if not assessment_dir.is_relative_to(report_root):
             raise RuntimeError("report assessment directory escaped configured output root")

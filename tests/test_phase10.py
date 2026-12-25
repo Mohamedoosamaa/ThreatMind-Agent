@@ -96,6 +96,23 @@ def test_unix_absolute_paths_keep_only_basename_in_report_data():
     assert sanitized == {"nested": {"path": "sample.bin"}}
 
 
+@pytest.mark.parametrize("text", [
+    "See http://192.0.2.8:8080/admin/login and https://example.test/a/b?x=1.", "ftp://files.example.test/pub", "ws://127.0.0.1:9/x"])
+def test_addresses_in_prose_stay_complete(text):
+    from treatmind_security_engine.reporting.generator import _sanitize
+    assert _sanitize({"note": text}) == {"note": text}
+
+
+@pytest.mark.parametrize("path", [
+    r"C:\Users\alice\key.txt", "C:/Users/alice/key.txt", "C://Users/alice/key.txt", r"\\server\alice\key.txt", r"d:\alice"])
+@pytest.mark.parametrize("before", ["Opened ", "path=", "file:///", "in", '"', "http://example.test/ and "])
+def test_private_windows_paths_in_prose_are_still_removed(before, path):
+    from treatmind_security_engine.reporting.generator import _sanitize
+    if before == "in" and "://" in path:
+        pytest.skip("inC:// is written like the beginning of an address")
+    assert "alice" not in _sanitize({"note": "x " + before + path})["note"]
+
+
 def test_html_escapes_untrusted_content(tmp_path):
     result = assessment("<script>alert(1)</script>", "<img src=x onerror=alert(1)>")
     path = ReportGenerator().generate(result, "html", tmp_path)

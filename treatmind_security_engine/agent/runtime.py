@@ -17,6 +17,7 @@ from threading import Condition, Event, RLock, Thread, get_ident
 from typing import Any, Callable, Protocol
 from uuid import uuid4
 
+from ..core.private_files import open_private, private_database
 from ..events.models import AgentEvent, EventSeverity, EventType
 from ..events.service import append_agent_event, ensure_event_log
 from ..policy.engine import AssessmentContext
@@ -91,7 +92,7 @@ class _OwnerLock:
 
     def __init__(self, path: Path, *, acquire: bool):
         self.path = path
-        self._file = open(path, "a+b")
+        self._file = open_private(path, "a+b")
         self._locked = False
         try:
             if os.name == "nt":
@@ -438,6 +439,10 @@ class SQLiteAssessmentRepository:
         storage_kind = _filesystem_kind(database_path)
         if storage_kind == "remote" or (storage_kind is None and not local_filesystem_confirmed):
             raise PersistenceError("SQLite runtime ownership requires a verified local filesystem")
+        try:
+            private_database(self.database)
+        except OSError as exc:
+            raise PersistenceError("could not initialize SQLite assessment repository") from exc
         try:
             self._connection = sqlite3.connect(self.database, timeout=float(timeout_seconds),
                                                check_same_thread=False, isolation_level=None)

@@ -25,14 +25,19 @@ class Package:
     marker: str = ""                       # condition as in pyproject.toml
     build: str = ""                        # "" ready-made | "python" plain Python | "compiler" C compiler and headers
     build_from: tuple[int, int] = (3, 0)   # first Python version for which ``build`` holds
-    reason: str = ""                       # why the marker exists
+    reason: str = ""                       # why the marker or the limit exists
     excluded_by_publisher: bool = False    # the marker follows the publisher, not a missing test of ours
     environment: str = "main"              # main | the name of an environment of its own
+    below: str = ""                        # first version that no longer works with TreatMind
+
+    @property
+    def versions(self) -> str:
+        return f">={self.minimum}" + (f",<{self.below}" if self.below else "")
 
     @property
     def requirement(self) -> str:
         extras = f"[{','.join(self.extras)}]" if self.extras else ""
-        return f"{self.name}{extras}>={self.minimum}" + (f"; {self.marker}" if self.marker else "")
+        return f"{self.name}{extras}{self.versions}" + (f"; {self.marker}" if self.marker else "")
 
 
 @dataclass(frozen=True)
@@ -70,7 +75,8 @@ _PYTHON, _COMPILER = "python", "compiler"
 PACKAGES = MappingProxyType({item.name.lower(): item for item in (
     Package("dnspython", "2.6", ("dns",)), Package("python-whois", "0.9", ("whois",)), Package("ipwhois", "1.3", ("ipwhois",)),
     Package("tldextract", "5.1", ("tldextract",)), Package("shodan", "1.31", ("shodan",), build=_PYTHON), Package("censys", "2.2", ("censys",)),
-    Package("python-nmap", "0.7.1", ("nmap",), build=_PYTHON), Package("scapy", "2.5", ("scapy",)), Package("pyshark", "0.6", ("pyshark",)),
+    Package("python-nmap", "0.7.1", ("nmap",), build=_PYTHON, below="0.8", reason="Version 0.8 renamed its module, so TreatMind cannot import it."),
+    Package("scapy", "2.5", ("scapy",)), Package("pyshark", "0.6", ("pyshark",)),
     Package("dpkt", "1.9.8", ("dpkt",)), Package("netaddr", "1.2", ("netaddr",)),
     Package("netifaces", "0.11", ("netifaces",), build=_COMPILER),
     Package("requests", "2.31", ("requests",)), Package("httpx", "0.27", ("httpx",)), Package("aiohttp", "3.9", ("aiohttp",)),
@@ -295,7 +301,7 @@ def render_groups() -> str:
         entries = [f"treatmind-security-engine[{','.join(group.includes)}]"] if group.includes else []
         lines.append(f"# {group.description}")
         for package in (PACKAGES[name.lower()] for name in group.packages):
-            if package.reason and package.marker:
+            if package.reason and (package.marker or package.below):
                 lines.append(f"# {package.name}: {package.reason}")
             entries.append(package.requirement)
         lines += [f"{group.name} = ["] + [f'    "{item}",' for item in entries] + ["]"] if entries else [f"{group.name} = []"]

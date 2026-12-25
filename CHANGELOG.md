@@ -1,5 +1,24 @@
 # Changelog
 
+## Private files and error handling
+
+### Changed
+
+- The databases with their side files, reports, audit copies and new files from `--output` are readable for their owner only, from the first moment on. New
+  folders for them too. Folders that exist, and an existing file named with `--output`, keep their rights. On Windows, files keep the rights of their folder.
+- `oletools` skips a file that is no Office document. Before, it reported a failure, and the dashboard ended the assessment before the YARA checks. A damaged
+  Office document is still a failure.
+- With the console, the page `/capabilities` shows the state of the tool registry. `/api/capabilities` is unchanged.
+- Every answer of the dashboard carries the protective headers, also errors and live streams. `Server` no longer names the Python version.
+
+### Fixed
+
+- Characters outside ASCII in a form or header, and a `Content-Length` that is no plain number, ended a request without an answer.
+- Deeply nested JSON was reported as an internal error.
+- Reports cut off the beginning of `http://` and `https://` addresses in descriptions.
+- On Python 3.14, the installer chose `python-nmap` 0.8, which TreatMind cannot import because its module has another name. Versions below
+  0.8 are used. A newer one that is already installed is reported with the way out and is never downgraded.
+
 ## Rules, approvals, audit and installer
 
 Built from `docs/DEPENDENCY_MANAGEMENT_PLAN.md`, revision 4.3.

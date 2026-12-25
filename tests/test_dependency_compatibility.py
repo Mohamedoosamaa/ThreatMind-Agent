@@ -27,6 +27,7 @@ def test_lock_files_are_complete_and_satisfy_the_manifest(target):
     for package in wanted:
         entry = lock[c.normalized(package.name)]
         assert planner.version_key(entry.version) >= planner.version_key(package.minimum) and entry.groups, package.name
+        assert not package.below or planner.version_key(entry.version) < planner.version_key(package.below), package.name
     assert all(re.search(r"--hash=sha256:[0-9a-f]{64}", item.text) and "# groups" not in item.text for item in lock.values())
     assert "://" not in LOCKS[target].read_text(encoding="utf-8")  # no address of a private index
 
@@ -70,6 +71,31 @@ def test_without_a_compiler_only_that_package_is_left_out():
     steps = {step.name: step for group in plan.groups for step in group.steps}
     assert steps["netifaces"].action == "left out" and "C compiler" in steps["netifaces"].reason
     assert steps["python-nmap"].action == "install" and "plain Python" in steps["python-nmap"].reason
+
+
+def test_python_3_14_gets_a_python_nmap_that_can_be_imported():
+    """Version 0.8 needs Python 3.14 and renamed its module, so only 3.14 was offered it."""
+    from packaging.requirements import Requirement
+    entry = m.PACKAGES["python-nmap"].requirement
+    published = ["0.6.4", "0.7.1", "0.8", "0.8.1", "0.8.2", "0.8.3", "0.9", "1.0"]
+    assert list(Requirement(entry).specifier.filter(published)) == ["0.7.1"]
+    plan = planner.make_plan(ROOT, ["network"], machine=machine(pythons=((3, 14),)), python="3.14", without_lock=True, check_conflicts=False,
+                             environment=".venv-simulated")
+    nmap, = [step for group in plan.groups for step in group.steps if step.name == "python-nmap"]
+    assert nmap.action == "install" and nmap.entry == entry and entry in (ROOT / "pyproject.toml").read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("present, action", [("0.6.4", "update"), ("0.7.1", "present"), ("0.7.9", "present"), ("0.8", "left out"), ("0.8.3", "left out")])
+def test_a_version_that_no_longer_works_is_named_and_not_downgraded(monkeypatch, present, action):
+    """python-nmap 0.8 has another module name. It needs Python 3.14, where no lock file fixes the version."""
+    monkeypatch.setattr(planner, "inspect_environment", lambda path: Environment(path, True, Interpreter("x", (3, 14, 0)), True, {"python-nmap": present}))
+    plan = planner.make_plan(ROOT, ["network"], machine=machine(pythons=((3, 14),)), python="3.14", without_lock=True, check_conflicts=False,
+                             environment=".venv-simulated")
+    nmap, = [step for group in plan.groups for step in group.steps if step.name == "python-nmap"]
+    assert nmap.action == action
+    if action == "left out":
+        assert f"Version {present} is installed" in nmap.reason and "below 0.8. Nothing is downgraded" in nmap.reason
+        assert "Uninstall python-nmap" in nmap.reason and nmap.version == present and not nmap.entry
 
 
 def test_missing_programs_are_named_with_their_tools():

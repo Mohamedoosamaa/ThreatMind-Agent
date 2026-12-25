@@ -102,7 +102,9 @@ def install_group(plan: Plan, group: GroupPlan, sleep: Callable[[float], None] =
     for item in pending:
         if item.name not in result["failed"] and (normalized(item.name) not in present or (plan.lock and present[normalized(item.name)] != item.version)):
             result["failed"][item.name] = "It is not installed in the expected version."
-    result["failed"].update(check_imports(plan, group, present))
+    for name, problem in check_imports(plan, group, present).items():
+        # A package that was left out on purpose can be the cause, so say that first.
+        result["failed"][name] = " ".join(filter(None, (result["left_out"].get(name), problem)))
     if result["failed"]:
         result["status"] = "failed" if len(result["failed"]) >= len(pending) else "partly installed"
     result["finished"] = _now()

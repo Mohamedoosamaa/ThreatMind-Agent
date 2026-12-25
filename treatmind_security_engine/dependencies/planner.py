@@ -166,17 +166,23 @@ def make_plan(root: str | Path, groups, *, environment: str | None = None, pytho
             entries = [(entry.name, entry.version, entry.text) for entry in locked_for(lock, [group.name])]
         else:
             own = (BUILD_PACKAGE,) if group.name == "core" else tuple(entry for entry in fits if entry.name in group.packages)
-            entries = [(entry.name, f">={entry.minimum}", entry.requirement) for entry in own]
+            entries = [(entry.name, entry.versions, entry.requirement) for entry in own]
         for name, version, entry in entries:
             if name not in done:
                 done.add(name)
                 if lock is None and normalized(name) in place.packages:
                     present = place.packages[normalized(name)]
-                    fine = version_key(present) >= version_key(version)
+                    lowest, _, limit = version.partition(",<")
+                    if limit and version_key(present) >= version_key(limit):
+                        item.steps.append(Step(name, present, "left out", f"Version {present} is installed, and TreatMind needs one below {limit}. "
+                                                                          f"Nothing is downgraded. Uninstall {name} from this environment and "
+                                                                          "run the installer again."))
+                        continue
+                    fine = version_key(present) >= version_key(lowest)
                     item.steps.append(Step(name, present if fine else version, "present" if fine else "update", "" if fine else f"Now {present}.", entry))
                 else:
                     item.steps.append(_step(name, version, entry, place, machine, interpreter.series))
-        item.steps += [Step(entry.name, f">={entry.minimum}", "left out", f"Not offered for Python {interpreter.series[0]}.{interpreter.series[1]}. {entry.reason}")
+        item.steps += [Step(entry.name, entry.versions, "left out", f"Not offered for Python {interpreter.series[0]}.{interpreter.series[1]}. {entry.reason}")
                        for entry in excluded if entry.name in group.packages]
         plan.groups.append(item)
     for name in dict.fromkeys(program for group in chosen for program in group.programs):
@@ -217,7 +223,7 @@ def _own_plan(main: Plan, label: str, python: Interpreter, without_lock: bool, c
         plan.blockers.append(f"{place.path.name} exists and was not made for this. Nothing was changed.")
     group = GroupPlan(label, ", ".join(item.reason for item in packages))
     for item in ([(entry.name, entry.version, entry.text) for entry in read_lock(lock_path).values()] if lock_path else
-                 [(entry.name, f">={entry.minimum}", entry.requirement) for entry in packages]):
+                 [(entry.name, entry.versions, entry.requirement) for entry in packages]):
         group.steps.append(_step(*item, place, main.machine, python.series))
     plan.groups.append(group)
     if check:

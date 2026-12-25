@@ -56,6 +56,10 @@ class AdapterError(RuntimeError):
     """A safe, already-redacted reason why a defensive tool could not finish."""
 
 
+class InputDeclined(AdapterError):
+    """The tool looked at the input and does not handle this kind of file. That is not a failure."""
+
+
 class DefensiveScanner(BaseScanner):
     """Lifecycle shared by Blue Team adapters.
 
@@ -87,6 +91,9 @@ class DefensiveScanner(BaseScanner):
         started = time.perf_counter()
         try:
             details, findings, message = self.analyze()
+        except InputDeclined as exc:
+            return ToolExecution(self.name, ExecutionStatus.SKIPPED, str(exc),
+                                 duration_seconds=round(time.perf_counter() - started, 4))
         except AdapterError as exc:
             return ToolExecution(self.name, ExecutionStatus.FAILED, str(exc),
                                  duration_seconds=round(time.perf_counter() - started, 4))

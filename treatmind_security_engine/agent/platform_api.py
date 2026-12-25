@@ -432,8 +432,8 @@ def stream_events(handler, api: PlatformAPI, values: Mapping[str, list[str]], se
     handler.connection.settimeout(STREAM_WRITE_TIMEOUT_SECONDS)
     handler.close_connection = True
     handler.send_response(200)
-    for name, value in (("Content-Type", "text/event-stream; charset=utf-8"), ("Cache-Control", "no-store"),
-                        ("X-Content-Type-Options", "nosniff"), ("X-Accel-Buffering", "no"), ("Connection", "close")):
+    for name, value in (("Content-Type", "text/event-stream; charset=utf-8"),
+                        ("X-Accel-Buffering", "no"), ("Connection", "close")):
         handler.send_header(name, value)
     handler.end_headers()
     try:

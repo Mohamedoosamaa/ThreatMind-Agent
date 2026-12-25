@@ -357,3 +357,21 @@ def test_existing_callers_do_not_run_blue_team_tools_implicitly(tmp_path):
     assert not defensive & set(engine._implicit_plugins(ip).names())
     log = file_target(LogTarget, tmp_path / "a.log", "x")
     assert defensive <= set(engine._implicit_plugins(log).names())
+
+
+# ---------------------------------------------------------------- files that are no Office documents
+@pytest.mark.parametrize("name, content", [
+    ("program.elf", b"\x7fELF\x02\x01\x01" + bytes(200)), ("invoice.pdf", b"MZ" + bytes(58) + b"\x40\0\0\0PE\0\0" + bytes(200)),
+    ("real.pdf", b"%PDF-1.7\n%\xe2\xe3\xcf\xd3\n" + bytes(200)), ("image.png", b"\x89PNG\r\n\x1a\n" + bytes(200)), ("data.gz", b"\x1f\x8b\x08" + bytes(200))])
+def test_oletools_declines_files_that_are_no_office_documents(tmp_path, name, content):
+    pytest.importorskip("oletools")
+    (tmp_path / name).write_bytes(content)
+    execution = run("oletools", ArtifactTarget(str(tmp_path / name), "artifact", [str(tmp_path)]))
+    assert execution.status is ExecutionStatus.SKIPPED and "not an Office document" in execution.message and not execution.findings
+
+
+@pytest.mark.parametrize("content", [b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1" + bytes(600), b"PK\x03\x04" + b"\x14\0" * 60])
+def test_a_damaged_office_document_stays_a_failure(tmp_path, content):
+    pytest.importorskip("oletools")
+    (tmp_path / "damaged.docx").write_bytes(content)
+    assert run("oletools", ArtifactTarget(str(tmp_path / "damaged.docx"), "artifact", [str(tmp_path)])).status is ExecutionStatus.FAILED

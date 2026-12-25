@@ -49,8 +49,9 @@ recon = [
     "censys>=2.2",
 ]
 # Network and packet analysis
+# python-nmap: Version 0.8 renamed its module, so TreatMind cannot import it.
 network = [
-    "python-nmap>=0.7.1",
+    "python-nmap>=0.7.1,<0.8",
     "scapy>=2.5",
     "pyshark>=0.6",
     "dpkt>=1.9.8",

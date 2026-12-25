@@ -29,7 +29,7 @@ class FakePip:
         if "--editable" in arguments:
             return done()
         text = Path(arguments[arguments.index("-r") + 1]).read_text()
-        names = dict(re.findall(r"(?m)^([A-Za-z0-9_.-]+)(?:\[[^\]]*\])?(?:==|>=)([^\s;\\]+)", text))
+        names = dict(re.findall(r"(?m)^([A-Za-z0-9_.-]+)(?:\[[^\]]*\])?(?:==|>=)([^\s;,\\]+)", text))
         if self.crash_at in names:
             raise KeyboardInterrupt
         if self.network_errors:
