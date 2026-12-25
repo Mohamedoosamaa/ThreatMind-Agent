@@ -21,6 +21,7 @@ unrecorded rather than implying that no findings were found.
 
 ## Start both interfaces
 
+Make a token first with `treatmind-web-dashboard --new-token`. A strong random token of your own works too; see `SECURITY.md` for the criteria.
 Run from the project root in PowerShell. Enter a 32–256 character ASCII token
 at the secure prompt. The token is held in the process environment and is not
 placed in shell history or a command-line argument. Enter the same token once
@@ -51,7 +52,9 @@ finally {
 Open `http://127.0.0.1:8765/` for the existing interface or
 `http://127.0.0.1:8765/app/` for the modern frontend. The frontend is served
 from the same origin so its session cookie and same-origin API requests work
-without CORS or a token in browser storage. Stop the server with Ctrl+C.
+without CORS. The dashboard token is never in browser storage; a second secret
+of the session is, see [Security](../SECURITY.md). Both interfaces need JavaScript.
+Stop the server with Ctrl+C.
 
 ## Security and data notes
 
@@ -61,7 +64,8 @@ token client. Sessions are held in memory, expire after eight hours, and are
 invalidated on restart. Cookie-authenticated state-changing POST requests
 require same-origin `Origin` and CSRF validation. The logout action is a POST.
 The cookie is `HttpOnly`, `SameSite=Strict`, and `Path=/`; it does not use the
-`Secure` attribute because this server uses local HTTP, not TLS.
+`Secure` attribute because this server uses local HTTP, not TLS. None of these
+separates ports, so the cookie alone opens no data.
 
 Dashboard reads use the authenticated APIs and do not execute scanners. The
 standalone server also exposes the existing authenticated assessment-control

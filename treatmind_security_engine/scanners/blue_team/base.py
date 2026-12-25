@@ -14,6 +14,7 @@ from urllib.parse import urlsplit
 
 from ...core.base_scanner import BaseScanner
 from ...core.result import ExecutionStatus, Finding, Severity, ToolExecution
+from ...core.tool_environment import for_program_of
 
 CONTENT_DIRECTORY = Path(__file__).with_name("content")
 MAX_FINDINGS = 200
@@ -145,7 +146,7 @@ class DefensiveScanner(BaseScanner):
             raise AdapterError(f"The '{arguments[0]}' executable was not found on PATH.")
         try:
             result = subprocess.run([*start_command(program), *arguments[1:]], capture_output=True, text=True, errors="replace",
-                                    timeout=timeout, cwd=cwd, stdin=subprocess.DEVNULL, check=False)
+                                    timeout=timeout, cwd=cwd, stdin=subprocess.DEVNULL, check=False, env=for_program_of(self))
         except subprocess.TimeoutExpired:
             raise AdapterError(f"{arguments[0]} exceeded its {timeout:g}-second limit.") from None
         if result.returncode not in accepted:

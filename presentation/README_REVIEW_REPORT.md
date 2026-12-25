@@ -93,6 +93,6 @@ None of these was changed.
 5. Say clearly which links between findings work, and that workflows are not in practical use.
 6. Later, and separately: complete `.env.example`, and move the old `docs/PHASE*.md` files to an archive.
 
-`README_PROPOSED_CHANGES.patch` contains steps 1 to 5. It applies to the README at `ee5b496`. Pull request 5 already contains the result, so the patch must not be applied again there.
+Pull request 5 contains steps 1 to 5. The separate patch file was removed later, because it had nothing more to add.
 
-**About the name:** the repository is called ThreatMind-Agent, while the program, its package and all commands are called TreatMind. The README does not explain this. Which name is intended is the owner's decision, so the patch leaves it alone.
+**About the name:** the repository is called ThreatMind-Agent, while the program, its package and all commands are called TreatMind. The README does not explain this. Which name is intended is the owner's decision, so the review left it alone.

@@ -108,9 +108,10 @@ def status() -> tuple[bool, str]:
         return False, "The kernel limit exists only for Linux."
     if platform.machine() not in _AUDIT_ARCH:
         return False, f"The kernel limit does not know the processor type {platform.machine()}."
+    from .tool_environment import for_installer  # here, because this file is also loaded alone
     try:
         done = subprocess.run([sys.executable, "-c", _SELF_TEST, os.path.dirname(__file__), __file__], capture_output=True, text=True,
-                              timeout=30, stdin=subprocess.DEVNULL)
+                              timeout=30, stdin=subprocess.DEVNULL, env=for_installer())
         answer = (done.stdout.strip().splitlines() or ["no answer"])[-1]
     except (OSError, subprocess.SubprocessError) as exc:
         answer = type(exc).__name__

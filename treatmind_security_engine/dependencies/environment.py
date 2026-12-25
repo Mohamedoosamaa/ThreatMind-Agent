@@ -11,15 +11,22 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from ..core.tool_environment import for_installer
 from ..registry.availability import locate_program
 from ..registry.dependency_manifest import PROGRAMS
 
 MARKER = "treatmind-environment.json"      # written by the installer into every environment that it creates
 
 
-def run(arguments: list[str], *, timeout: float = 60, cwd: str | os.PathLike | None = None, env=None) -> subprocess.CompletedProcess:
-    """Start a program with a list of arguments, never through a shell."""
-    return subprocess.run([str(item) for item in arguments], capture_output=True, text=True, timeout=timeout, cwd=cwd, env=env,
+def run(arguments: list[str], *, timeout: float = 60, cwd: str | os.PathLike | None = None, env=None,
+        treatmind: bool = False) -> subprocess.CompletedProcess:
+    """Start a program with a list of arguments, never through a shell.
+
+    ``treatmind``: TreatMind itself in another environment. It needs the settings and keys, and gives each tool its own.
+    Everything else sees no key, because packages that are built from source run their own code.
+    """
+    return subprocess.run([str(item) for item in arguments], capture_output=True, text=True, timeout=timeout, cwd=cwd,
+                          env=env if treatmind else for_installer(env),
                           stdin=subprocess.DEVNULL)
 
 

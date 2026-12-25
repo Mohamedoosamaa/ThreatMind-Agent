@@ -310,8 +310,11 @@ class PlatformService:
                 pass
             now = monotonic()
             failures = sum(now - moment < self.API_FAILURE_WINDOW_SECONDS for moment in tuple(self.request_failures))
-            return ("DEGRADED", f"{failures} request(s) failed with an internal error in the last 5 minutes.") if failures else (
-                "HEALTHY", "Accepting connections; no internal errors in the last 5 minutes.")
+            if failures:
+                return "DEGRADED", f"{failures} request(s) failed with an internal error in the last 5 minutes."
+            if self.server.guard is not None and self.server.guard.under_attack:
+                return "DEGRADED", "Somebody tried many wrong dashboard tokens in the last 5 minutes. Further attempts are refused for now."
+            return "HEALTHY", "Accepting connections; no internal errors in the last 5 minutes."
 
         def stream():
             used, limit = self.server.live_streams, self.server.maximum_event_streams

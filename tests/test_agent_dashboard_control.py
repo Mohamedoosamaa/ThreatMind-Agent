@@ -4,6 +4,8 @@ import json
 from urllib.request import Request, urlopen
 import pytest
 
+from _sample_tokens import sample_token
+
 from treatmind_security_engine.agent.dashboard_control import RuntimeDashboardController
 from treatmind_security_engine.agent.engine_adapter import EngineAdapter
 from treatmind_security_engine.agent.planner import DeterministicPlanner
@@ -92,7 +94,7 @@ def test_dashboard_startup_shares_one_policy_config_with_independent_evaluators(
     import treatmind_security_engine.agent.dashboard_control as dashboard_control
     monkeypatch.setattr(dashboard_control, "RuntimeDashboardController", Controller)
     monkeypatch.setattr(web_dashboard, "create_dashboard_server", lambda *args, **kwargs: Server())
-    monkeypatch.setenv("TREATMIND_DASHBOARD_TOKEN", "synthetic-dashboard-token-for-policy-test-0001")
+    monkeypatch.setenv("TREATMIND_DASHBOARD_TOKEN", sample_token("policy"))
 
     result = web_dashboard.main([
         "--database", str(tmp_path / "dashboard-policy.db"),
@@ -147,7 +149,7 @@ def test_authenticated_http_control_starts_only_through_injected_runtime(tmp_pat
     database = tmp_path / "http-control.db"
     repository, runtime = _runtime(database, engine)
     controller = RuntimeDashboardController(runtime, report_output_dir=tmp_path / "reports")
-    token = "C" * 40
+    token = sample_token("C")
     server = create_dashboard_server(database, port=0, access_token=token,
                                      local_filesystem_confirmed=True, control_service=controller)
     thread = Thread(target=server.serve_forever, daemon=True)
@@ -202,7 +204,7 @@ def test_dashboard_refuses_control_runtime_bound_to_different_database(tmp_path)
     other_repository.close()
     controller = RuntimeDashboardController(runtime)
     with pytest.raises(ValueError, match="same database"):
-        create_dashboard_server(tmp_path / "reader.db", port=0, access_token="M" * 40,
+        create_dashboard_server(tmp_path / "reader.db", port=0, access_token=sample_token("M"),
                                 local_filesystem_confirmed=True, control_service=controller)
     controller.close()
     repository.close()

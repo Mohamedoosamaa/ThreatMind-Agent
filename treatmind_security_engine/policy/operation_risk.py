@@ -169,6 +169,7 @@ class _Draft:
     limit: Limit | None = None
     settings: dict[str, Any] = field(default_factory=dict)
     build: Callable | None = None
+    check: Callable | None = None                        # runs before anything is sent, with the looked-up addresses
 
     def dns(self, *names: str) -> None:
         names = tuple(dict.fromkeys(name for name in names if name_resolution.needs_dns(name)))
@@ -207,6 +208,31 @@ def _connection(url: str, proxy: str | None, resolve) -> tuple[tuple, tuple]:
     found = resolve(host)
     names = () if name_resolution.is_address(host) else ((host.casefold(), found),)
     return names, tuple((address, port) for address in found)
+
+
+CLOUD_INTERNAL_RISK = ("This address belongs to the internal service of a cloud computer. It can hand out access keys for the cloud account "
+                       "of the machine that TreatMind runs on.")
+
+
+def _watch_cloud_internal(draft: _Draft, tool_id: str, target) -> None:
+    """Such an address always needs an approval. A name that leads to one is stopped before the first request."""
+    hosts = {urlsplit(item.address).hostname or "" for item in draft.requests}
+    if tool_id in ("nmap", "impacket", "ldap3"):
+        hosts |= {target.identifier, str(draft.settings.get("connection", "")).rpartition(":")[0]}
+    if any(map(name_resolution.cloud_internal, hosts)):
+        draft.reasons.append(CLOUD_INTERNAL_RISK)
+        draft.acknowledge = None
+        return
+    names = {host for host in hosts if host and not name_resolution.is_address(host)}
+    if not names or any(item.kind == "proxy" for item in draft.recipients):
+        return  # behind a proxy, only the proxy looks the name up
+
+    def check(resolve) -> None:
+        for name in names:
+            if any(map(name_resolution.cloud_internal, resolve(name))):
+                raise PermissionError(f"{name} leads to an internal address of a cloud computer, so nothing was sent. "
+                                      "To test it on purpose, enter that address itself; it then needs an approval.")
+    draft.check = check
 
 
 def _describe_web(draft: _Draft, tool_id: str, target, environment) -> None:
@@ -487,6 +513,7 @@ def describe_operation(tool_id: str, operation_id: str, target, *, behavior: Ope
         draft.reasons.append("It listens to the network traffic of this interface, which can include other people's data.")
     if tool_id in _DESCRIBE:
         _DESCRIBE[tool_id](draft, tool_id, target, environment)
+        _watch_cloud_internal(draft, tool_id, target)
     if draft.limit in (Limit.KERNEL, Limit.LIBRARY, Limit.BROWSER):
         usable, why = available(draft.limit)
         if not usable:
@@ -509,10 +536,15 @@ def describe_operation(tool_id: str, operation_id: str, target, *, behavior: Ope
                "recipients": sorted({(item.name, *item.data) for item in recipients}), "limit": draft.limit.value,
                "reasons": draft.reasons, "program": program, "text": TEXT_VERSION}
     digest = "sha256:" + hashlib.sha256(json.dumps(content, sort_keys=True, default=str).encode("utf-8")).hexdigest()
-    limit, build = draft.limit, draft.build
+    limit, check, build = draft.limit, draft.check, draft.build
+
+    def build_limits(resolve) -> RunLimits:
+        if check is not None:
+            check(resolve)
+        return build(resolve) if limit is not Limit.ARGUMENTS and build else RunLimits(limit)
     return OperationPreview(
         tool_id, operation_id, limit, LIMIT_TEXT[limit], tuple(draft.reasons), recipients, missing, draft.acknowledge, tuple(draft.requests),
-        settings, program, digest, build if limit is not Limit.ARGUMENTS and build else (lambda resolve: RunLimits(limit)))
+        settings, program, digest, build_limits)
 
 
 PROVIDER_TOOL_ID, PROVIDER_OPERATION_ID = "ai-planner", "propose_plan"

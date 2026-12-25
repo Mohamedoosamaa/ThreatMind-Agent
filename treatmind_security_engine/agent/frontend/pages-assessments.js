@@ -1,5 +1,5 @@
 // Assessment list, the form that starts one, and assessment details.
-import { action, append, badge, bytes, count, duration, empty, facts, fill, get, h, panel, pager, post, problem, query, region, search, select, sentence, severity, shortId, table, targetType, tile, time, toast, toolLink } from "./core.js";
+import { action, append, badge, bytes, count, download, duration, empty, facts, fill, get, h, panel, pager, post, problem, query, region, search, select, sentence, severity, shortId, table, targetType, tile, time, toast, toolLink } from "./core.js";
 import { severityBars } from "./charts.js";
 import { assessmentTable } from "./pages-overview.js";
 import { openFinding, openEvidence } from "./pages-results.js";
@@ -110,7 +110,7 @@ export function assessmentPage(page, id, renderTimeline) {
     const report = (format) => action(format.toUpperCase(), async () => {
       const made = await post(path + "/reports", { format });
       toast("Report created: " + made.file_name);
-      location.assign(path + "/reports/" + format);
+      await download(path + "/reports/" + format);
     }, { disabled: !data.can_report || format in data.unavailable_formats, title: data.unavailable_formats[format], "aria-label": `Create ${format.toUpperCase()} report` });
     page.actions(data.can_cancel && action("Cancel assessment", async () => { await post(path + "/cancel"); toast("Cancellation requested. The tool that is running now finishes first."); }));
     const unanswered = data.decisions.filter((item) => ["approval_required", "consent_required", "acknowledgement_required", "audit_missing"].includes(item.reason_code));

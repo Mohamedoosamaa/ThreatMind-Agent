@@ -1,0 +1,36 @@
+# Rules of this project. They run offline: semgrep scan --metrics=off --disable-version-check --config tools/semgrep-rules.yml .
+rules:
+  - id: program-without-chosen-environment
+    languages: [python]
+    severity: ERROR
+    message: A started program inherits every key. Pass env=, for example from core/tool_environment.py.
+    patterns:
+      - pattern-either: [{pattern: subprocess.run(...)}, {pattern: subprocess.Popen(...)}, {pattern: subprocess.check_output(...)}, {pattern: subprocess.call(...)}]
+      - pattern-not: subprocess.$F(..., env=$E, ...)
+  - id: shell
+    languages: [python]
+    severity: ERROR
+    message: Programs are started with a list of arguments, never through a shell.
+    pattern-either: [{pattern: "subprocess.$F(..., shell=True, ...)"}, {pattern: os.system(...)}, {pattern: os.popen(...)}]
+  - id: certificate-check-off
+    languages: [python]
+    severity: ERROR
+    message: Certificates are always checked.
+    pattern-either: [{pattern: "$F(..., verify=False, ...)"}, {pattern: ssl._create_unverified_context(...)}, {pattern: "$X.verify_mode = ssl.CERT_NONE"}]
+  - id: text-in-constant-time-comparison
+    languages: [python]
+    severity: ERROR
+    message: compare_digest raises an error for text with non-ASCII characters. Compare bytes.
+    patterns:
+      - pattern: hmac.compare_digest($A, $B)
+      - pattern-not: hmac.compare_digest($X.encode(...), ...)
+  - id: unsafe-deserialization
+    languages: [python]
+    severity: ERROR
+    message: These functions can run code from their input.
+    pattern-either: [{pattern: pickle.loads(...)}, {pattern: pickle.load(...)}, {pattern: marshal.loads(...)}, {pattern: yaml.load(...)}, {pattern: eval(...)}, {pattern: exec(...)}]
+  - id: html-insertion
+    languages: [javascript]
+    severity: ERROR
+    message: The console builds elements with h(), never from text with HTML.
+    pattern-either: [{pattern: "$X.innerHTML = $Y"}, {pattern: "$X.outerHTML = $Y"}, {pattern: "$X.insertAdjacentHTML(...)"}, {pattern: document.write(...)}, {pattern: eval(...)}, {pattern: new Function(...)}]

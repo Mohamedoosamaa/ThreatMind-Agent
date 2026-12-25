@@ -16,6 +16,8 @@ from urllib.parse import urlencode
 
 import pytest
 
+from _sample_tokens import sample_token
+
 from treatmind_security_engine.agent import platform_api
 from treatmind_security_engine.agent.dashboard_control import RuntimeDashboardController
 from treatmind_security_engine.agent.engine_adapter import EngineAdapter
@@ -32,7 +34,7 @@ from treatmind_security_engine.registry.defaults import platform_safe_execution_
 from treatmind_security_engine.registry.platform_catalog import build_platform_tool_registry, platform_probes
 from treatmind_security_engine.verification import fixtures
 
-TOKEN = "t" * 40
+TOKEN = sample_token("t")
 
 
 @contextmanager
@@ -155,11 +157,12 @@ def test_a_browser_session_needs_its_csrf_token(board):
                        {"Cookie": challenge, "Origin": f"http://127.0.0.1:{board.port}", "Content-Type": "application/x-www-form-urlencoded"})
     response = connection.getresponse()
     response.read()
-    assert response.status == 303 and response.getheader("Location") == "/app/"
+    landing, _, key = response.getheader("Location").partition("#page-key=")
+    assert response.status == 303 and landing == "/app/"
     cookie = next(value.split(";")[0] for name, value in response.getheaders()
                   if name.lower() == "set-cookie" and value.startswith("treatmind_session="))
     connection.close()
-    session = {"Authorization": None, "Cookie": cookie, "Origin": f"http://127.0.0.1:{board.port}"}
+    session = {"Authorization": None, "Cookie": cookie, "X-TreatMind-Page": key, "Origin": f"http://127.0.0.1:{board.port}"}
     status, value = call(board, "/api/v1/session", headers=session)
     assert status == 200 and value["platform"] is True
     csrf = value["csrf_token"]

@@ -132,6 +132,9 @@ def main(argv=None):
         authorization = authorization_from(args)
     except ValueError as exc:
         parser.error(str(exc))
+    from .core import tool_environment
+    if tool_environment.notice():
+        print(tool_environment.notice(), file=sys.stderr)
     audit = None
     if args.type != "network" and any(value is not None for value in (args.nmap_profile, args.ports, args.nmap_timeout, args.nmap_host_timeout)):
         parser.error("Nmap options can only be used with --type network")

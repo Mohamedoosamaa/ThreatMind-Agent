@@ -1,6 +1,8 @@
 // Shared building blocks: DOM, API access, formatting, tables, drawer and messages.
 // Server values are only ever inserted as text, never as HTML.
 
+import { pageHeaders, signInAgain } from "./page-key.js";
+
 export function h(tag, props, ...children) {
   const node = document.createElement(tag);
   for (const [name, value] of Object.entries(props || {})) {
@@ -63,17 +65,22 @@ export class RequestError extends Error {
   constructor(status, message) { super(message); this.status = status; }
 }
 
-async function request(path, options = {}) {
+async function answer(path, options = {}) {
   let response;
   try {
-    response = await fetch(path, { credentials: "same-origin", cache: "no-store", ...options });
+    response = await fetch(path, { credentials: "same-origin", cache: "no-store", ...options, headers: { ...options.headers, ...pageHeaders() } });
   } catch {
     throw new RequestError(0, "The dashboard server cannot be reached.");
   }
   if (response.status === 401) {
-    location.assign("/login");
+    signInAgain();
     throw new RequestError(401, "Your session has ended.");
   }
+  return response;
+}
+
+async function request(path, options) {
+  const response = await answer(path, options);
   let data = null;
   try { data = await response.json(); } catch { /* an empty or non-JSON error body has no message to show */ }
   if (!response.ok) throw new RequestError(response.status, data?.error || `The request failed (HTTP ${response.status}).`);
@@ -85,6 +92,16 @@ export const post = (path, body = {}) => request(path, {
   method: "POST", body: JSON.stringify(body),
   headers: { "Content-Type": "application/json", ...(csrfToken ? { "X-CSRF-Token": csrfToken } : {}) },
 });
+/** Save a file. A plain link cannot send the headers of the console. */
+export async function download(path) {
+  const response = await answer(path);
+  if (!response.ok) throw new RequestError(response.status, (await response.json().catch(() => null))?.error || `The download failed (HTTP ${response.status}).`);
+  const link = h("a", { href: URL.createObjectURL(await response.blob()), download: response.headers.get("Content-Disposition")?.match(/filename="([^"]+)"/)?.[1] || "report" });
+  document.body.append(link);
+  link.click();
+  link.remove();
+  setTimeout(() => URL.revokeObjectURL(link.href), 60000);
+}
 export function query(values) {
   const parameters = new URLSearchParams();
   for (const [name, value] of Object.entries(values)) if (value !== "" && value !== null && value !== undefined) parameters.set(name, value);

@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import ipaddress
 import os
+import re
 import socket
 import sys
 from contextlib import contextmanager
@@ -98,6 +99,47 @@ def is_address(name: str) -> bool:
         return True
     except ValueError:
         return False
+
+
+# Inside a cloud computer, these answer every local program, often with access keys for the whole cloud account.
+_CLOUD_INTERNAL = tuple(map(ipaddress.ip_network, (
+    "169.254.0.0/16", "fe80::/10",       # link-local; 169.254.169.254 at most providers
+    "fd00:ec2::/32", "fd20:ce::254/128",  # Amazon and Google over IPv6
+    "100.100.100.200/32", "168.63.129.16/32", "192.0.0.192/32")))  # Alibaba, Azure, Oracle
+_CLOUD_INTERNAL_NAMES = frozenset(("metadata", "metadata.google.internal", "metadata.goog", "instance-data", "instance-data.ec2.internal"))
+_NAT64 = ipaddress.ip_network("64:ff9b::/96")
+
+
+def _address(text: str):
+    """An address in any spelling that programs accept, for example ``2852039166`` or ``0xa9.254.169.254``. None for a name."""
+    text = text.strip("[]").split("%")[0]
+    try:
+        found = ipaddress.ip_address(text)
+    except ValueError:
+        if not re.fullmatch(r"(?:0x[0-9a-f]+|[0-9]+)(?:\.(?:0x[0-9a-f]+|[0-9]+)){0,3}", text, re.I):
+            return None
+        try:
+            found = ipaddress.IPv4Address(socket.inet_aton(text))
+        except OSError:
+            return None
+    if found.version == 6:
+        return found.ipv4_mapped or found.sixtofour or (ipaddress.IPv4Address(int(found) & 0xFFFFFFFF) if found in _NAT64 else found)
+    return found
+
+
+def cloud_internal(host: str) -> bool:
+    """Whether ``host``, a name, an address or a network, belongs to the internal service of a cloud computer. Nothing is looked up."""
+    plain = host.strip().casefold().rstrip(".")
+    if plain in _CLOUD_INTERNAL_NAMES:
+        return True
+    if "/" in plain:
+        try:
+            network = ipaddress.ip_network(plain, strict=False)
+        except ValueError:
+            return False
+        return any(network.version == item.version and network.overlaps(item) for item in _CLOUD_INTERNAL)
+    found = _address(plain)
+    return found is not None and any(found.version == item.version and found in item for item in _CLOUD_INTERNAL)
 
 
 def _in_hosts_file(name: str) -> bool:

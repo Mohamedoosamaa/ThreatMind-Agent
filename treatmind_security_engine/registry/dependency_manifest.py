@@ -68,6 +68,7 @@ class ToolNeeds:
     configuration: tuple[str, ...] = ()
     credentials: tuple[str, ...] = ()
     optional: tuple[str, ...] = ()
+    environment: tuple[str, ...] = ()      # further variables for its process; a name, or a beginning with "*". Not shown as settings
     service: str = ""                      # a running part that no package provides: browser | chrome | docker
 
 
@@ -141,13 +142,13 @@ TOOLS = MappingProxyType({item.tool_id: item for item in (
     ToolNeeds("dns", ("dns",), distribution="dnspython"),
     ToolNeeds("domain", ("tldextract",), distribution="tldextract"),
     ToolNeeds("netaddr", ("netaddr",), distribution="netaddr"),
-    ToolNeeds("nmap", ("nmap",), distribution="python-nmap", programs=("nmap",), optional=("TREATMIND_NMAP_PROFILE", "TREATMIND_NMAP_PORTS")),
+    ToolNeeds("nmap", ("nmap",), distribution="python-nmap", programs=("nmap",), optional=("TREATMIND_NMAP_PROFILE", "TREATMIND_NMAP_PORTS"), environment=("NMAPDIR",)),
     ToolNeeds("dpkt", ("dpkt",), distribution="dpkt"),
     ToolNeeds("netifaces", ("netifaces",), distribution="netifaces"),
     ToolNeeds("requests", ("requests",), distribution="requests"),
     ToolNeeds("httpx", ("httpx",), distribution="httpx"),
     ToolNeeds("beautifulsoup4", ("bs4", "requests"), distribution="beautifulsoup4"),
-    ToolNeeds("passlib", ("passlib",), distribution="passlib", optional=("TREATMIND_PASSWORD_HASH",)),
+    ToolNeeds("passlib", ("passlib",), distribution="passlib", optional=("TREATMIND_PASSWORD_HASH",), environment=("TREATMIND_TEST_PASSWORD",)),
     ToolNeeds("pefile", ("pefile",), distribution="pefile"),
     ToolNeeds("whois", ("whois",), distribution="python-whois"),
     ToolNeeds("ipwhois", ("ipwhois",), distribution="ipwhois"),
@@ -156,16 +157,17 @@ TOOLS = MappingProxyType({item.tool_id: item for item in (
     ToolNeeds("scapy", ("scapy",), distribution="scapy"),
     ToolNeeds("pyshark", ("pyshark",), distribution="pyshark", programs=("tshark",)),
     ToolNeeds("aiohttp", ("aiohttp",), distribution="aiohttp"),
-    ToolNeeds("selenium", ("selenium",), distribution="selenium", service="chrome"),
-    ToolNeeds("playwright", ("playwright",), distribution="playwright", service="browser"),
+    ToolNeeds("selenium", ("selenium",), distribution="selenium", environment=("SE_*",), service="chrome"),
+    ToolNeeds("playwright", ("playwright",), distribution="playwright", environment=("PLAYWRIGHT_*",), service="browser"),
     ToolNeeds("wafw00f", ("wafw00f",), distribution="wafw00f"),
     ToolNeeds("mitmproxy", ("mitmproxy",), distribution="mitmproxy", configuration=("TREATMIND_MITMPROXY_URL",)),
     ToolNeeds("schemathesis", ("schemathesis",), distribution="schemathesis"),
     ToolNeeds("impacket", ("impacket",), distribution="impacket", optional=("TREATMIND_SMB_PORT",)),
-    ToolNeeds("ldap3", ("ldap3",), distribution="ldap3", configuration=("TREATMIND_LDAP_URL",), optional=("TREATMIND_LDAP_ALLOW_ANONYMOUS",)),
-    ToolNeeds("docker", (), programs=("docker",), service="docker"),
-    ToolNeeds("bcrypt", ("bcrypt",), distribution="bcrypt", optional=("TREATMIND_PASSWORD_HASH",)),
-    ToolNeeds("argon2-cffi", ("argon2",), distribution="argon2-cffi", optional=("TREATMIND_PASSWORD_HASH",)),
+    ToolNeeds("ldap3", ("ldap3",), distribution="ldap3", configuration=("TREATMIND_LDAP_URL",), optional=("TREATMIND_LDAP_ALLOW_ANONYMOUS",),
+              environment=("TREATMIND_LDAP_USERNAME", "TREATMIND_LDAP_PASSWORD")),
+    ToolNeeds("docker", (), programs=("docker",), environment=("DOCKER_*", "SSH_AUTH_SOCK"), service="docker"),
+    ToolNeeds("bcrypt", ("bcrypt",), distribution="bcrypt", optional=("TREATMIND_PASSWORD_HASH",), environment=("TREATMIND_TEST_PASSWORD",)),
+    ToolNeeds("argon2-cffi", ("argon2",), distribution="argon2-cffi", optional=("TREATMIND_PASSWORD_HASH",), environment=("TREATMIND_TEST_PASSWORD",)),
     ToolNeeds("pyjwt", ("jwt",), distribution="PyJWT", credentials=("TREATMIND_JWT_TOKEN", "TREATMIND_JWT_KEY")),
     ToolNeeds("python-jose", ("jose",), distribution="python-jose", credentials=("TREATMIND_JOSE_TOKEN", "TREATMIND_JOSE_KEY")),
     ToolNeeds("lief", ("lief",), distribution="lief"),

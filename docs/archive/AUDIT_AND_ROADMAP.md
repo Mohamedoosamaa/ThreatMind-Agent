@@ -1,7 +1,7 @@
 # Audit and roadmap
 
 State of each component at the start of this work (`main`), what changed, and how it was checked. What is still open is in
-[Requirements status](REQUIREMENTS_STATUS.md).
+[Requirements status](../REQUIREMENTS_STATUS.md).
 
 | Component | At the start | Problems | Change | Checked by |
 |---|---|---|---|---|

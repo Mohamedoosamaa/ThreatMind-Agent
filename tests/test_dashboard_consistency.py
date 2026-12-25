@@ -10,6 +10,8 @@ from urllib.request import Request, urlopen
 
 import pytest
 
+from _sample_tokens import sample_token
+
 from treatmind_security_engine.agent.dashboard_control import RuntimeDashboardController
 from treatmind_security_engine.agent.engine_adapter import EngineAdapter
 from treatmind_security_engine.agent.models import TargetReference
@@ -25,7 +27,7 @@ from treatmind_security_engine.registry.availability import ToolAvailabilityInsp
 from treatmind_security_engine.registry.capabilities import CapabilityService
 from treatmind_security_engine.registry.service import build_default_tool_registry
 
-TOKEN = "C" * 40
+TOKEN = sample_token("C")
 SECRET = "sk-ant-synthetic-secret-that-must-never-appear"
 
 

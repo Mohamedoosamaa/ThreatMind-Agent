@@ -1,5 +1,8 @@
 # No secrets are used and no external target is contacted: the test suite's network guard
 # blocks every connection that leaves the machine.
+#
+# Actions and the Kali image are fixed by checksum, because a tag can be moved to other code. Dependabot proposes newer
+# actions. For the image, look up the digest of kalilinux/kali-rolling:latest and replace it here.
 name: ci
 
 on:
@@ -19,8 +22,10 @@ jobs:
       matrix:
         python: ["3.10", "3.11", "3.12", "3.13"]
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
         with:
           python-version: ${{ matrix.python }}
       - run: python -m pip install ".[dev]"
@@ -31,8 +36,10 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
         with:
           python-version: "3.13"
       # Tests that need one of these programs are skipped when it is missing.
@@ -46,8 +53,10 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
         with:
           python-version: "3.12"
       - run: python -m pip install "setuptools>=70.1" build wheel
@@ -60,8 +69,10 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
         with:
           python-version: "3.13"
       - run: python tools/install_dependencies.py --dry-run --groups all interface_inventory
@@ -97,12 +108,14 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 45
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
         with:
           python-version: "3.13"
       - run: python -m pip install pytest
-      - run: python -m pytest -p no:cacheprovider -q tests/test_dependency_manifest.py tests/test_dependency_environment.py tests/test_dependency_compatibility.py tests/test_dependency_report.py tests/test_setup_scripts.py
+      - run: python -m pytest -p no:cacheprovider -q tests/test_dependency_manifest.py tests/test_dependency_environment.py tests/test_dependency_compatibility.py tests/test_dependency_report.py tests/test_setup_scripts.py tests/test_tool_environment.py tests/test_sign_in.py tests/test_token_strength.py tests/test_token_performance.py tests/test_session_ports.py
       - run: powershell -NoProfile -File tools\setup_windows.ps1 -DryRun
       - run: powershell -NoProfile -File tools\setup_windows.ps1 -Groups all -Yes
       - name: Controlled tests on built-in sample data, each one approved by name
@@ -117,14 +130,88 @@ jobs:
       - run: Get-Content docs\INSTALLATION_REPORT.md | Add-Content $env:GITHUB_STEP_SUMMARY
         if: always()
 
+  tests-windows:
+    name: tests (Windows Server, no optional dependencies, Python ${{ matrix.python }})
+    runs-on: windows-latest
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.10", "3.11", "3.12", "3.13"]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: ${{ matrix.python }}
+      - run: python -m pip install ".[dev]"
+      - run: python -m pytest -p no:cacheprovider -q -rs
+
+  # What a person does with the release: extract the archive, install, check, start and stop. In Windows PowerShell 5.1.
+  release-windows:
+    name: release archive (Windows Server, Python ${{ matrix.python }})
+    runs-on: windows-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.10", "3.11", "3.12", "3.13"]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: ${{ matrix.python }}
+      - run: python scripts/build_release.py --version ci --outdir "$env:RUNNER_TEMP\out"
+      - name: Extract into a folder with a space in its name
+        shell: powershell
+        run: Expand-Archive "$env:RUNNER_TEMP\out\TreatMind-Agent-Final-Release-ci.zip" "$env:USERPROFILE\Treat Mind"
+      - name: A dry run changes nothing
+        shell: cmd
+        run: |
+          cd /d "%USERPROFILE%\Treat Mind\TreatMind-Agent-ci"
+          powershell -NoProfile -ExecutionPolicy Bypass -File .\install_windows.ps1 -DryRun -Python ${{ matrix.python }} || exit 1
+          if exist .venv exit 1
+          if exist .env exit 1
+          powershell -NoProfile -ExecutionPolicy Bypass -File .\verify_installation.ps1
+          if not errorlevel 2 exit 1
+          exit 0
+      - name: Install everything
+        shell: cmd
+        run: |
+          cd /d "%USERPROFILE%\Treat Mind\TreatMind-Agent-ci"
+          powershell -NoProfile -ExecutionPolicy Bypass -File .\install_windows.ps1 -Yes -Python ${{ matrix.python }}
+      - name: Check the installation
+        if: "!cancelled()"
+        shell: cmd
+        run: |
+          cd /d "%USERPROFILE%\Treat Mind\TreatMind-Agent-ci"
+          powershell -NoProfile -ExecutionPolicy Bypass -File .\verify_installation.ps1
+      - name: Start, sign in and stop
+        if: "!cancelled()"
+        run: python tests/windows_release_check.py "$env:USERPROFILE\Treat Mind\TreatMind-Agent-ci"
+      - name: A second installation keeps the settings
+        if: "!cancelled()"
+        shell: powershell
+        run: |
+          cd "$env:USERPROFILE\Treat Mind\TreatMind-Agent-ci"
+          $before = (Get-FileHash .env).Hash
+          powershell -NoProfile -ExecutionPolicy Bypass -File .\install_windows.ps1 -Yes -Python ${{ matrix.python }}
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if ((Get-FileHash .env).Hash -ne $before) { throw 'The settings were changed.' }
+
   install-kali:
     name: installer (Kali container, all groups)
     runs-on: ubuntu-latest
-    container: kalilinux/kali-rolling
+    container: kalilinux/kali-rolling@sha256:cfd1eff8ffa42665ba7f0d3aa34669f9d9e76cecddc8b01ab0c1117c8f6c6a30  # latest on 25 December 2026
     timeout-minutes: 45
     steps:
       - run: apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends git ca-certificates python3
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
       - name: Without a tested Python version the script stops and says how to go on
         run: tools/setup_kali.sh --dry-run || test $? -eq 2
         shell: bash

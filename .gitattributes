@@ -1,0 +1,4 @@
+# Windows needs CRLF in batch files. All other files stay as they are.
+*.bat text eol=crlf
+/install_windows.ps1 text eol=crlf
+/verify_installation.ps1 text eol=crlf

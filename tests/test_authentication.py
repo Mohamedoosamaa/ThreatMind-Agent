@@ -145,3 +145,15 @@ def test_jwt_missing_configuration_and_plugin_orchestrator(monkeypatch):
     assert next(x for x in result.executions if x.tool=="pyjwt").status is ExecutionStatus.REQUIRES_CONFIGURATION
     assert next(x for x in result.executions if x.tool=="python-jose").status is ExecutionStatus.REQUIRES_CONFIGURATION
     assert next(x for x in result.executions if x.tool=="bcrypt").status is ExecutionStatus.COMPLETED
+
+
+@pytest.mark.parametrize("algorithms", ["HS256,RS256", "RS256, HS512", "ES256,HS256"])
+@pytest.mark.parametrize("scanner_class, configure", [(PyJWTScanner, configure_pyjwt), (JoseScanner, configure_jose)])
+def test_mixed_kinds_of_algorithms_are_refused(monkeypatch, scanner_class, configure, algorithms):
+    """The published weakness of python-jose (CVE-2026-85394) needs such a list, see requirements/known-advisories.json."""
+    configure(monkeypatch, jwt_token(), algorithms=algorithms)
+    scanner = scanner_class()
+    scanner.initialize(target())
+    assert scanner.run_scan().status is ExecutionStatus.FAILED
+    with pytest.raises(ValueError, match="Mixing symmetric and asymmetric"):
+        scanner._policy()
