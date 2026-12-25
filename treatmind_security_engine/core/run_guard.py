@@ -22,7 +22,7 @@ from enum import Enum
 from functools import lru_cache
 from pathlib import Path
 
-from . import credentials, kernel_limit
+from . import credentials, kernel_limit, tool_environment
 from .name_resolution import is_address
 
 
@@ -280,7 +280,8 @@ def _library_status() -> tuple[bool, str]:
         return False, "The library gate has been tested only on Linux."
     root = str(Path(__file__).resolve().parents[2])
     try:
-        done = subprocess.run([sys.executable, "-c", _SELF_TEST, root], capture_output=True, text=True, timeout=60, stdin=subprocess.DEVNULL)
+        done = subprocess.run([sys.executable, "-c", _SELF_TEST, root], capture_output=True, text=True, timeout=60, stdin=subprocess.DEVNULL,
+                              env=tool_environment.for_installer())
         answer = (done.stdout.strip().splitlines() or ["no answer"])[-1]
     except (OSError, subprocess.SubprocessError) as exc:
         answer = type(exc).__name__

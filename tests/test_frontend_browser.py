@@ -6,6 +6,7 @@ import shutil
 import pytest
 
 from test_platform_api import TOKEN, dashboard
+from treatmind_security_engine.dependencies.environment import find_chrome
 
 sync_api = pytest.importorskip("playwright.sync_api")
 PAGES = ("overview", "live", "events", "health", "assessments", "assessments/new", "red-team", "blue-team", "tools", "tools/log-analysis",
@@ -14,7 +15,7 @@ PAGES = ("overview", "live", "events", "health", "assessments", "assessments/new
 
 def _browser_path():
     found = next((path for name in ("google-chrome", "chromium", "chromium-browser", "chrome") if (path := shutil.which(name))), None)
-    return found or next(iter(glob.glob("/opt/pw-browsers/chromium-*/chrome-linux*/chrome")), None)
+    return found or next(iter(glob.glob("/opt/pw-browsers/chromium-*/chrome-linux*/chrome")), None) or find_chrome()  # on Windows, Chrome is not on PATH
 
 
 @pytest.fixture(scope="module")

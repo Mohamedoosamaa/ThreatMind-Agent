@@ -16,6 +16,9 @@ from urllib.parse import urlencode
 
 import pytest
 
+from _authorization import asks
+from _sample_tokens import sample_token
+
 from treatmind_security_engine.agent import platform_api
 from treatmind_security_engine.agent.dashboard_control import RuntimeDashboardController
 from treatmind_security_engine.agent.engine_adapter import EngineAdapter
@@ -26,13 +29,14 @@ from treatmind_security_engine.agent.runtime import AgentRuntime, AssessmentLife
 from treatmind_security_engine.agent.web_dashboard import create_dashboard_server
 from treatmind_security_engine.engine import SecurityEngine
 from treatmind_security_engine.events.service import EventService
+from treatmind_security_engine.policy import AuditLog, Authorization, OperationRules
 from treatmind_security_engine.policy.engine import ExecutionPolicyConfig
 from treatmind_security_engine.registry.availability import ToolAvailabilityInspector
 from treatmind_security_engine.registry.defaults import platform_safe_execution_operations
 from treatmind_security_engine.registry.platform_catalog import build_platform_tool_registry, platform_probes
 from treatmind_security_engine.verification import fixtures
 
-TOKEN = "t" * 40
+TOKEN = sample_token("t")
 
 
 @contextmanager
@@ -155,11 +159,12 @@ def test_a_browser_session_needs_its_csrf_token(board):
                        {"Cookie": challenge, "Origin": f"http://127.0.0.1:{board.port}", "Content-Type": "application/x-www-form-urlencoded"})
     response = connection.getresponse()
     response.read()
-    assert response.status == 303 and response.getheader("Location") == "/app/"
+    landing, _, key = response.getheader("Location").partition("#page-key=")
+    assert response.status == 303 and landing == "/app/"
     cookie = next(value.split(";")[0] for name, value in response.getheaders()
                   if name.lower() == "set-cookie" and value.startswith("treatmind_session="))
     connection.close()
-    session = {"Authorization": None, "Cookie": cookie, "Origin": f"http://127.0.0.1:{board.port}"}
+    session = {"Authorization": None, "Cookie": cookie, "X-TreatMind-Page": key, "Origin": f"http://127.0.0.1:{board.port}"}
     status, value = call(board, "/api/v1/session", headers=session)
     assert status == 200 and value["platform"] is True
     csrf = value["csrf_token"]
@@ -194,10 +199,12 @@ def test_tool_statuses_are_separate_and_counted_from_the_same_data(board):
 
 
 def test_a_tool_is_operational_only_after_a_real_run(tmp_path):
-    with dashboard(tmp_path) as board:
+    needs_approval = asks("log-analysis.analyze_log")  # an approval needs the rules and an audit log, as in the real program
+    rules = OperationRules(AuditLog(tmp_path / "audit.db"), Authorization(actor="test"), entry_point="dashboard") if needs_approval else None
+    with dashboard(tmp_path, rules=rules) as board:
         tool = call(board, "/api/v1/tools/log-analysis")[1]
         assert (tool["installation_status"], tool["readiness_status"], tool["operational_status"]) == ("INSTALLED", "READY", "NEVER_TESTED")
-        assert call(board, "/api/v1/tools/log-analysis/verify", {})[0] == 202
+        assert call(board, "/api/v1/tools/log-analysis/verify", {"approve": True} if needs_approval else {})[0] == 202
         deadline = monotonic() + 60
         while (tool := call(board, "/api/v1/tools/log-analysis")[1])["operational_status"] == "NEVER_TESTED" and monotonic() < deadline:
             sleep(0.2)

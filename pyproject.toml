@@ -94,6 +94,7 @@ auth = [
 ]
 # Executable files
 # ropper: No release supports Python 3.14 or later.
+# bitstring: Version 5 removed a class that angr uses.
 binary = [
     "pefile>=2023.2.7",
     "lief>=0.14",
@@ -102,6 +103,7 @@ binary = [
     "ropper>=1.13.13; python_version < '3.14'",
     "pwntools>=4.11",
     "angr>=9.2",
+    "bitstring>=4.0,<5.0",
     "frida>=16.0",
     "unicorn>=2.0",
     "construct>=2.10.68",

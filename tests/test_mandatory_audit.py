@@ -5,7 +5,10 @@ import sqlite3
 import subprocess
 import sys
 
+from pathlib import Path
 import pytest
+
+from _authorization import LIMITED
 
 from treatmind_security_engine import AuditLog, Authorization, SecurityEngine, SecurityOrchestrator, create_runtime
 from treatmind_security_engine.core import BaseScanner, ExecutionStatus, PluginManager, ToolExecution
@@ -21,10 +24,9 @@ class NeedsApproval(BaseScanner):
     name = "needs-approval"
     supported_target_types = {"network"}
     declared_behavior = DeclaredBehavior(network=True)
-    marker = None
 
     def run_scan(self):
-        self.marker.write_text("ran")
+        Path(os.environ["SAMPLE_MARKER"]).write_text("ran")  # a setting, because Windows starts the process of a tool without the state of this one
         return ToolExecution(self.name, ExecutionStatus.COMPLETED)
 
 
@@ -34,9 +36,9 @@ class NeedsNothing(NeedsApproval):
 
 
 @pytest.fixture
-def ran(tmp_path):
-    NeedsApproval.marker = NeedsNothing.marker = tmp_path / "ran"
-    return NeedsApproval.marker
+def ran(tmp_path, monkeypatch):
+    monkeypatch.setenv("SAMPLE_MARKER", str(tmp_path / "ran"))
+    return tmp_path / "ran"
 
 
 def assess(scanner, entry_point="orchestrator", **options):
@@ -156,7 +158,7 @@ def test_the_command_line_shows_the_file_and_does_not_run_without_it(tmp_path, c
     assert f"Audit records: {tmp_path / 'a.db'}" in shown.err
     pytest.importorskip("dns")
     left_out = {item["tool"]: item for item in json.loads(shown.out)["executions"]}
-    assert left_out["dns"]["details"]["left_out"] == "consent_required"
+    assert left_out["dns"]["details"]["left_out"] == ("consent_required" if LIMITED else "approval_required")
 
 
 def test_the_agent_leaves_out_what_cannot_be_recorded(tmp_path):

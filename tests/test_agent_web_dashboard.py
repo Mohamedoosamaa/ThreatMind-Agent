@@ -9,6 +9,8 @@ from urllib.error import HTTPError
 
 import pytest
 
+from _sample_tokens import sample_token
+
 from treatmind_security_engine.agent.models import TargetReference
 from treatmind_security_engine.agent.runtime import AssessmentLifecycleManager, AssessmentState, EventBus, SQLiteAssessmentRepository
 from treatmind_security_engine.agent.web_dashboard import SQLiteAssessmentReader, create_dashboard_server
@@ -40,6 +42,11 @@ def _browser_login(server, token):
     return status, headers, body
 
 
+def _page_key(headers):
+    """The second secret, which the console keeps in the storage of its page."""
+    return re.search(r"#page-key=([A-Za-z0-9_-]{43})$", dict(headers)["Location"]).group(1)
+
+
 def _session_cookie(headers):
     value = next(value for name, value in headers
                  if name.casefold() == "set-cookie" and value.startswith("treatmind_session="))
@@ -68,7 +75,7 @@ def test_reader_opens_existing_database_read_only(tmp_path):
 def test_loopback_web_dashboard_serves_state_and_rejects_mutation(tmp_path):
     repository, assessment_id = _database(tmp_path / "web.db")
     repository.close()
-    token = "T" * 40
+    token = sample_token("T")
     server = create_dashboard_server(tmp_path / "web.db", port=0, access_token=token,
                                      local_filesystem_confirmed=True)
     thread = Thread(target=server.serve_forever, daemon=True)
@@ -103,7 +110,7 @@ def test_dashboard_refuses_non_loopback_binding(tmp_path):
     repository, _ = _database(tmp_path / "host.db")
     repository.close()
     with pytest.raises(ValueError, match="loopback"):
-        create_dashboard_server(tmp_path / "host.db", host="0.0.0.0", port=0, access_token="T" * 40,
+        create_dashboard_server(tmp_path / "host.db", host="0.0.0.0", port=0, access_token=sample_token("T"),
                                 local_filesystem_confirmed=True)
 
 
@@ -136,7 +143,7 @@ def test_event_stream_resumes_from_sequence_and_closes_at_terminal_state(tmp_pat
                   AssessmentState.RUNNING, AssessmentState.COMPLETED):
         lifecycle.transition(assessment_id, state)
     repository.close()
-    token = "S" * 40
+    token = sample_token("S")
     server = create_dashboard_server(tmp_path / "stream.db", port=0, access_token=token,
                                      local_filesystem_confirmed=True)
     thread = Thread(target=server.serve_forever, daemon=True)
@@ -164,7 +171,7 @@ def test_browser_login_session_cookie_and_logout(tmp_path):
                   AssessmentState.RUNNING, AssessmentState.COMPLETED):
         lifecycle.transition(assessment_id, state)
     repository.close()
-    token = "B" * 48
+    token = sample_token("B")
     server = create_dashboard_server(tmp_path / "browser-login.db", port=0, access_token=token,
                                      local_filesystem_confirmed=True)
     thread = Thread(target=server.serve_forever, daemon=True)
@@ -176,8 +183,9 @@ def test_browser_login_session_cookie_and_logout(tmp_path):
 
         status, headers, body = _browser_login(server, token)
         assert status == 303
-        assert dict(headers)["Location"] == "/"
+        assert dict(headers)["Location"].startswith("/#page-key=")
         cookie, session_id, cookie_header = _session_cookie(headers)
+        key = _page_key(headers)
         assert "HttpOnly" in cookie_header
         assert "SameSite=Strict" in cookie_header
         assert "Path=/" in cookie_header
@@ -185,18 +193,23 @@ def test_browser_login_session_cookie_and_logout(tmp_path):
         assert "Secure" not in cookie_header  # The server is plain loopback HTTP.
         assert token.encode("ascii") not in body
 
+        # Other local programs can receive the cookie, so it opens nothing without the second secret.
         status, _, body = _local_request(server, "/", headers={"Cookie": cookie})
+        assert status == 200 and b"csrf" not in body and assessment_id.encode() not in body
+        assert _local_request(server, "/api/session", headers={"Cookie": cookie})[0] == 401
+
+        status, _, body = _local_request(server, "/", headers={"Cookie": cookie, "X-TreatMind-Page": key})
         assert status == 200
         page = body.decode("utf-8")
         assert "TreatMind" in page and "action=\"/logout\"" in page
         assert "name=csrf-token" in page
 
-        status, _, body = _local_request(server, "/api/session", headers={"Cookie": cookie})
+        status, _, body = _local_request(server, "/api/session", headers={"Cookie": cookie, "X-TreatMind-Page": key})
         assert status == 200
         csrf = json.loads(body)["csrf_token"]
         assert isinstance(csrf, str) and len(csrf) >= 32
         status, _, _ = _local_request(
-            server, "/api/session", headers={"Cookie": cookie,
+            server, "/api/session", headers={"Cookie": cookie, "X-TreatMind-Page": key,
                                              "Host": f"example.test:{server.server_port}"})
         assert status == 400
 
@@ -210,7 +223,7 @@ def test_browser_login_session_cookie_and_logout(tmp_path):
         assert status == 303
         cleared = [value for name, value in headers if name.casefold() == "set-cookie"]
         assert any("treatmind_session=" in value and "Max-Age=0" in value for value in cleared)
-        status, _, _ = _local_request(server, "/api/session", headers={"Cookie": cookie})
+        status, _, _ = _local_request(server, "/api/session", headers={"Cookie": cookie, "X-TreatMind-Page": key})
         assert status == 401
         assert session_id not in server.sessions
     finally:
@@ -222,7 +235,7 @@ def test_browser_login_session_cookie_and_logout(tmp_path):
 def test_browser_login_rejects_invalid_token_and_login_csrf(tmp_path):
     repository, _ = _database(tmp_path / "login-rejections.db")
     repository.close()
-    server = create_dashboard_server(tmp_path / "login-rejections.db", port=0, access_token="V" * 40,
+    server = create_dashboard_server(tmp_path / "login-rejections.db", port=0, access_token=sample_token("V"),
                                      local_filesystem_confirmed=True)
     thread = Thread(target=server.serve_forever, daemon=True)
     thread.start()
@@ -247,7 +260,7 @@ def test_browser_login_rejects_invalid_token_and_login_csrf(tmp_path):
         challenge_cookie = next(value for name, value in headers if name.casefold() == "set-cookie")
         challenge_id = re.search(r"treatmind_login=([^;]+)", challenge_cookie).group(1)
         csrf = re.search(rb'name=csrf_token value="([^"]+)"', body).group(1).decode("ascii")
-        form = urlencode({"csrf_token": csrf, "token": "V" * 40}).encode("ascii")
+        form = urlencode({"csrf_token": csrf, "token": sample_token("V")}).encode("ascii")
         status, _, _ = _local_request(
             server, "/login", method="POST",
             headers={"Cookie": f"treatmind_login={challenge_id}",
@@ -264,31 +277,32 @@ def test_browser_login_rejects_invalid_token_and_login_csrf(tmp_path):
 def test_cookie_auth_requires_csrf_and_origin_for_state_changes(tmp_path):
     repository, _ = _database(tmp_path / "cookie-csrf.db")
     repository.close()
-    server = create_dashboard_server(tmp_path / "cookie-csrf.db", port=0, access_token="X" * 40,
+    server = create_dashboard_server(tmp_path / "cookie-csrf.db", port=0, access_token=sample_token("X"),
                                      local_filesystem_confirmed=True)
     thread = Thread(target=server.serve_forever, daemon=True)
     thread.start()
     try:
-        status, headers, _ = _browser_login(server, "X" * 40)
+        status, headers, _ = _browser_login(server, sample_token("X"))
         assert status == 303
         cookie, _, _ = _session_cookie(headers)
+        key = _page_key(headers)
         origin = f"http://127.0.0.1:{server.server_port}"
-        status, _, body = _local_request(server, "/api/session", headers={"Cookie": cookie})
+        status, _, body = _local_request(server, "/api/session", headers={"Cookie": cookie, "X-TreatMind-Page": key})
         assert status == 200
         csrf = json.loads(body)["csrf_token"]
         status, _, _ = _local_request(
             server, "/api/assessments", method="POST",
-            headers={"Cookie": cookie, "Origin": origin,
+            headers={"Cookie": cookie, "X-TreatMind-Page": key, "Origin": origin,
                      "Content-Type": "application/json", "Content-Length": "2"}, body=b"{}")
         assert status == 403
         status, _, _ = _local_request(
             server, "/api/assessments", method="POST",
-            headers={"Cookie": cookie, "Origin": "http://example.test",
+            headers={"Cookie": cookie, "X-TreatMind-Page": key, "Origin": "http://example.test",
                      "X-CSRF-Token": csrf, "Content-Type": "application/json",
                      "Content-Length": "2"}, body=b"{}")
         assert status == 403
         status, _, _ = _local_request(
-            server, "/api/session", headers={"Cookie": cookie, "Origin": "http://example.test"})
+            server, "/api/session", headers={"Cookie": cookie, "X-TreatMind-Page": key, "Origin": "http://example.test"})
         assert status == 403
         status, _, _ = _local_request(server, "/api/assessments")
         assert status == 401
@@ -302,7 +316,7 @@ def test_session_expiration_and_server_restart_invalidate_login(tmp_path):
     database = tmp_path / "session-expiration.db"
     repository, _ = _database(database)
     repository.close()
-    token = "E" * 40
+    token = sample_token("E")
     server = create_dashboard_server(database, port=0, access_token=token,
                                      local_filesystem_confirmed=True)
     thread = Thread(target=server.serve_forever, daemon=True)
@@ -310,8 +324,9 @@ def test_session_expiration_and_server_restart_invalidate_login(tmp_path):
     status, headers, _ = _browser_login(server, token)
     assert status == 303
     cookie, session_id, _ = _session_cookie(headers)
+    key = _page_key(headers)
     server.sessions[session_id]["expires_at"] = 0
-    status, _, _ = _local_request(server, "/api/session", headers={"Cookie": cookie})
+    status, _, _ = _local_request(server, "/api/session", headers={"Cookie": cookie, "X-TreatMind-Page": key})
     assert status == 401
     server.shutdown()
     server.server_close()
@@ -325,6 +340,7 @@ def test_session_expiration_and_server_restart_invalidate_login(tmp_path):
         status, headers, _ = _browser_login(restarted, token)
         assert status == 303
         new_cookie, _, _ = _session_cookie(headers)
+        key = _page_key(headers)
         restarted.shutdown()
         restarted.server_close()
         restarted_thread.join(timeout=2)
@@ -333,7 +349,7 @@ def test_session_expiration_and_server_restart_invalidate_login(tmp_path):
         final_thread = Thread(target=final_server.serve_forever, daemon=True)
         final_thread.start()
         try:
-            status, _, _ = _local_request(final_server, "/api/session", headers={"Cookie": new_cookie})
+            status, _, _ = _local_request(final_server, "/api/session", headers={"Cookie": new_cookie, "X-TreatMind-Page": key})
             assert status == 401
         finally:
             final_server.shutdown()
@@ -351,7 +367,7 @@ def test_login_uses_constant_time_comparison(tmp_path, monkeypatch):
 
     repository, _ = _database(tmp_path / "constant-time-login.db")
     repository.close()
-    token = "Q" * 40
+    token = sample_token("Q")
     server = create_dashboard_server(tmp_path / "constant-time-login.db", port=0, access_token=token,
                                      local_filesystem_confirmed=True)
     thread = Thread(target=server.serve_forever, daemon=True)
@@ -389,7 +405,7 @@ def test_browser_session_can_read_events_and_report_downloads(tmp_path):
     controller.runtime = SimpleNamespace(repository=SimpleNamespace(database=str(database)))
     controller.report_bytes = lambda _assessment_id, _format: ("application/json", b'{"synthetic":true}')
     controller.close = lambda: None
-    token = "D" * 40
+    token = sample_token("D")
     server = create_dashboard_server(database, port=0, access_token=token,
                                      local_filesystem_confirmed=True, control_service=controller)
     thread = Thread(target=server.serve_forever, daemon=True)
@@ -398,11 +414,12 @@ def test_browser_session_can_read_events_and_report_downloads(tmp_path):
         status, headers, _ = _browser_login(server, token)
         assert status == 303
         cookie, _, _ = _session_cookie(headers)
+        key = _page_key(headers)
         status, _, body = _local_request(
-            server, f"/api/assessments/{assessment_id}/stream", headers={"Cookie": cookie})
+            server, f"/api/assessments/{assessment_id}/stream", headers={"Cookie": cookie, "X-TreatMind-Page": key})
         assert status == 200 and b"assessment.completed" in body
         status, _, body = _local_request(
-            server, f"/api/assessments/{assessment_id}/report?format=json", headers={"Cookie": cookie})
+            server, f"/api/assessments/{assessment_id}/report?format=json", headers={"Cookie": cookie, "X-TreatMind-Page": key})
         assert status == 200 and json.loads(body) == {"synthetic": True}
     finally:
         server.shutdown()
@@ -413,7 +430,7 @@ def test_browser_session_can_read_events_and_report_downloads(tmp_path):
 def test_separate_frontend_assets_are_authenticated_and_packaged(tmp_path):
     repository, _ = _database(tmp_path / "frontend-assets.db")
     repository.close()
-    token = "F" * 40
+    token = sample_token("F")
     server = create_dashboard_server(tmp_path / "frontend-assets.db", port=0, access_token=token,
                                      local_filesystem_confirmed=True)
     thread = Thread(target=server.serve_forever, daemon=True)

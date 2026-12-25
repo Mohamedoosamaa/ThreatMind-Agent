@@ -1,5 +1,67 @@
 # Changelog
 
+## Version 7.1: release for Windows
+
+### Added
+
+- `install_windows.ps1`, `verify_installation.ps1`, `run_dashboard.bat`, `run_treatmind.bat` and `tools/start.py`, which reads `.env`. See `INSTALLATION_GUIDE_WINDOWS.md`.
+- `scripts/build_release.py` builds and checks the release archive. The CI installs from it on Windows and runs the complete tests there.
+- `X-Frame-Options: DENY` with every answer of the dashboard, in addition to `frame-ancestors 'none'`, with tests in a real browser.
+
+### Changed
+
+- `TREATMIND_LDAP_URL` in `.env.example` is only a comment. Before, a copy of the file configured a server that does not exist.
+- The performance tests of the token check use the median of five runs, and test every regular expression alone.
+
+### Fixed
+
+- `tools/setup_windows.ps1` announced missing programs when none was missing.
+- On Windows without `psutil`, a second start of TreatMind recorded a running operation as "outcome unknown".
+- On Windows, connections with an unfinished request kept their threads for up to 10 seconds, so the limit of 64 did not protect the dashboard. Stopping it could take as long.
+- The dashboard closed the connection of a refused request before all of it had arrived. The client could lose the answer, above all on Windows.
+- The event log waits up to 15 seconds for other writers. On a slow disk, 5 seconds were not always enough.
+- `bitstring` 5 removed a class that `ropper` needs. The installer now chooses an older one where no lock file exists. `angr` still cannot be installed with Python 3.10 and 3.11 on Windows.
+- A second installation without a lock file reported that Checkov was "newer" and could not be installed.
+
+## Keys, sign-in and supply chain
+
+### Breaking changes
+
+- **A dashboard token that can be guessed is refused,** by the command and by `create_dashboard_server()` in Python: words and sentences, names, dates, frequent passwords,
+  sequences and repetitions. The same content in hexadecimal, base32, base58, base64 or base85 is refused too. It needs an estimated
+  128 bits of entropy; `SECURITY.md` has the exact criteria. A UUID of any version has at most 122, with any time. It is recognized in each of these encodings if a sign or a known
+  word separates it from the rest; unknown letters that are directly attached can hide it. About 1 in 5
+  tokens of only 16 random bytes look like one and are refused too: use 32 bytes. Control characters such as a
+  line break are refused. Make a new one with
+  `treatmind-web-dashboard --new-token`. Strong random tokens go on working.
+- **The session cookie alone opens no data any more.** Browsers send it to every port of this machine. The console therefore sends a second secret in the header `X-TreatMind-Page`. A program of
+  your own that signs in like a browser must send it too (it is behind `#page-key=` in the answer to the sign-in), or better use the dashboard token. The pages `/`, `/capabilities` and
+  `/assessment/…` now need JavaScript.
+- **A scanner of your own no longer sees variables that look like a secret.** Name the ones it needs in the class attribute `needed_environment`.
+
+### Added
+
+- `treatmind-web-dashboard --new-token` makes a token with 256 random bits. Its form helps to notice typing errors and proves nothing about its origin.
+- Wrong attempts are limited for every dashboard token, also for generated ones, with separate counters for new browsers, each known browser and programs. A large number of them appears in the events and in
+  system health.
+- Addresses of the internal service of cloud computers always need an approval. A name that leads to one is stopped before anything is sent.
+- `SECURITY.md`, a workflow that looks for weaknesses in packages, risky code and secrets, own Semgrep rules, and `requirements/known-advisories.json`.
+
+### Changed
+
+- A tool and the programs it starts no longer inherit the credentials of other services, the dashboard token or unknown variables. Before, Nmap, for example,
+  received every key. `TREATMIND_TOOL_ENVIRONMENT` names further harmless settings; secrets are refused.
+- On the command line, Nmap, Docker, Frida, Lynis, mitmproxy, pip-audit, Selenium and WAFW00F also run in their own process. Their own time limits still apply.
+- The package installer and version checks start their programs with a fixed list of variables and without keys.
+- A request to the dashboard must be complete within 10 seconds, and at most 64 may be incomplete at the same time. Live streams are not affected.
+- GitHub actions and the Kali image are fixed by checksum. All settings are in `.env.example`.
+- Outdated reports moved to `docs/archive/`, the older presentation to `presentation/archive/`. Unused copies and old check scripts were removed.
+
+### Fixed
+
+- About a thousand requests for the sign-in page locked everybody out for five minutes.
+- *Log out* did nothing in Chromium: the dashboard refused the form with status 403, and the session stayed open.
+
 ## Private files and error handling
 
 ### Changed
@@ -59,7 +121,7 @@ Built from `docs/DEPENDENCY_MANAGEMENT_PLAN.md`, revision 4.3.
 
 ## Platform work: brief phases 0 to 8 and 15
 
-Phases 9 to 14 of the brief were not received; see `docs/REQUIREMENTS_STATUS.md`. Details: `docs/AUDIT_AND_ROADMAP.md`, `docs/PLATFORM_ARCHITECTURE.md`, `docs/TOOL_STATUS_REPORT.md`.
+Phases 9 to 14 of the brief were not received; see `docs/REQUIREMENTS_STATUS.md`. Details: `docs/archive/AUDIT_AND_ROADMAP.md`, `docs/PLATFORM_ARCHITECTURE.md`, `docs/TOOL_STATUS_REPORT.md`.
 
 ### Added
 

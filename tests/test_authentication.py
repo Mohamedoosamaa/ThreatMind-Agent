@@ -10,6 +10,7 @@ jwt = pytest.importorskip("jwt")
 jose_jwt = pytest.importorskip("jose.jwt")
 PasswordHasher = pytest.importorskip("argon2").PasswordHasher
 
+from _authorization import allowed, asks
 from treatmind_security_engine.core import ExecutionStatus, PluginManager, SecurityOrchestrator
 from treatmind_security_engine.scanners.authentication import (
     Argon2Scanner, BcryptScanner, JoseScanner, PasslibScanner, PyJWTScanner,
@@ -136,12 +137,24 @@ def test_jose_signature_and_validation(monkeypatch):
     assert any(f.title=="JOSE token is expired" for f in result.findings)
 
 
-def test_jwt_missing_configuration_and_plugin_orchestrator(monkeypatch):
+def test_jwt_missing_configuration_and_plugin_orchestrator(monkeypatch, tmp_path):
     for name in ("TREATMIND_JWT_TOKEN","TREATMIND_JWT_KEY","TREATMIND_JOSE_TOKEN","TREATMIND_JOSE_KEY"):monkeypatch.delenv(name,raising=False)
     manager=register_authentication_plugins(PluginManager())
     assert len(manager.names())==5
-    result=SecurityOrchestrator(manager).assess(target())
+    result=SecurityOrchestrator(manager,**allowed(tmp_path,approvals=asks("bcrypt.analyze_hash"))).assess(target())
     assert len(result.executions)==5
     assert next(x for x in result.executions if x.tool=="pyjwt").status is ExecutionStatus.REQUIRES_CONFIGURATION
     assert next(x for x in result.executions if x.tool=="python-jose").status is ExecutionStatus.REQUIRES_CONFIGURATION
     assert next(x for x in result.executions if x.tool=="bcrypt").status is ExecutionStatus.COMPLETED
+
+
+@pytest.mark.parametrize("algorithms", ["HS256,RS256", "RS256, HS512", "ES256,HS256"])
+@pytest.mark.parametrize("scanner_class, configure", [(PyJWTScanner, configure_pyjwt), (JoseScanner, configure_jose)])
+def test_mixed_kinds_of_algorithms_are_refused(monkeypatch, scanner_class, configure, algorithms):
+    """The published weakness of python-jose (CVE-2026-85394) needs such a list, see requirements/known-advisories.json."""
+    configure(monkeypatch, jwt_token(), algorithms=algorithms)
+    scanner = scanner_class()
+    scanner.initialize(target())
+    assert scanner.run_scan().status is ExecutionStatus.FAILED
+    with pytest.raises(ValueError, match="Mixing symmetric and asymmetric"):
+        scanner._policy()

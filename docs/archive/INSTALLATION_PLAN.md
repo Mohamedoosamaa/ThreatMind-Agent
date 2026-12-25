@@ -4,7 +4,7 @@
 
 - Workspace: `E:\Programing\TreatMind-Agent`.
 - The workspace is empty. No project files, dependency manifests, tests, git repository, or virtual environment are present.
-- The `python` command resolves to `C:\Users\moham\AppData\Local\Microsoft\WindowsApps\python.exe`, which cannot be executed in this environment. A usable Python interpreter and version have not been verified.
+- The `python` command resolves to `C:\Users\<name>\AppData\Local\Microsoft\WindowsApps\python.exe`, which cannot be executed in this environment. A usable Python interpreter and version have not been verified.
 - The legacy project was not accessed. No system packages, Python packages, external services, credentials, or network settings were changed.
 - Since no stable baseline is present in the workspace, copy the desired stable TreatMind baseline into this workspace before integration work. Do not use the legacy directory as the working source.
 

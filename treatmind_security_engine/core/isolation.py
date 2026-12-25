@@ -95,6 +95,9 @@ def _child_main(scanner, connection, start_gate=None, limits=None) -> None:
     multiprocessing.current_process().daemon = False
     message = None
     try:
+        from . import tool_environment
+        from .run_guard import Limit
+        tool_environment.enter(scanner, network=limits is None or limits.kind is not Limit.KERNEL)
         if limits is not None:
             # From here on this process and what it starts are limited for good. A failure means that nothing runs.
             from . import run_guard

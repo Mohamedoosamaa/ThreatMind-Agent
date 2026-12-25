@@ -1,0 +1,19 @@
+{
+  "about": "Published weaknesses in the locked packages that have no usable update, and why they are accepted for now. scripts/audit_dependencies.py fails for every other one, and for an entry that is past its review date.",
+  "accepted": [
+    {"package": "python-jose", "ids": ["PYSEC-2026-4298", "CVE-2026-85394", "GHSA-3qf3-8w2g-rqmx"], "review_by": "2027-03-31",
+     "reason": "Needs a list that mixes both kinds of algorithms, or no list. TreatMind always passes a list and refuses mixed ones (tests/test_authentication.py). There is no fixed release."},
+    {"package": "ecdsa", "ids": ["PYSEC-2026-1325", "CVE-2024-23342", "GHSA-wj6h-64fc-37mp"], "review_by": "2027-03-31",
+     "reason": "Timing of signatures. TreatMind signs nothing with it; python-jose uses the cryptography package here. The project plans no fix."},
+    {"package": "pillow", "ids": ["CVE-2026-137940", "GHSA-rr9w-vmjp-9cg9"], "review_by": "2027-03-31",
+     "reason": "Concerns ImageMath. Neither TreatMind nor ReportLab uses it. There is no fixed release."},
+    {"package": "asteval", "ids": ["PYSEC-2026-3807", "CVE-2026-55244", "GHSA-89v8-rhwq-hf77", "GHSA-9w56-46f6-3qhx"], "review_by": "2027-03-31",
+     "reason": "Checkov requires exactly this version. With Checkov's settings, crafted expressions could neither read a file nor end the program in our test. Checkov runs without network and without keys."},
+    {"package": "orjson", "ids": ["PYSEC-2026-4403", "PYSEC-2026-4404", "PYSEC-2026-4405", "PYSEC-2026-4406", "CVE-2026-111182", "CVE-2026-111186", "CVE-2026-111189", "CVE-2026-120506"], "review_by": "2027-03-31",
+     "reason": "Part of Checkov's separate environment. Whether a crafted file can reach it is NOT known. Checkov runs without network and without keys. There is no fixed release."},
+    {"package": "mcp", "ids": ["CVE-2026-59951", "CVE-2026-116684", "CVE-2026-116685", "CVE-2026-116686", "CVE-2026-115563"], "review_by": "2027-03-31",
+     "reason": "Only in requirements/security-tools.txt, never installed for users. Semgrep requires exactly this version for a server that the workflow does not start."},
+    {"package": "wcmatch", "ids": ["CVE-2026-132276", "CVE-2026-141598"], "review_by": "2027-03-31",
+     "reason": "Only in requirements/security-tools.txt, never installed for users. Slow file patterns could at worst delay the security job, which has a time limit. Semgrep does not allow a newer version."}
+  ]
+}

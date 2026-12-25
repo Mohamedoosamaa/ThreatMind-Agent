@@ -1,6 +1,7 @@
 import json
 import pytest
 
+from _authorization import allowed, asks
 from treatmind_security_engine.core import (
     BaseScanner, ConfidenceAssessor, ExecutionStatus, Finding, FindingCorrelator,
     FindingDeduplicator, FindingNormalizer, PluginManager, RiskAssessmentEngine,
@@ -197,49 +198,58 @@ def test_duplicates_are_one_risk_item_while_independent_sources_raise_confidence
     assert combined[0].source_scanners == ["httpx", "requests"]
 
 
-def test_execution_statuses_partial_coverage_and_cleanup_failure_are_reported():
-    class Complete(BaseScanner):
-        name = "complete"
-        supported_target_types = {"network"}
-        declared_behavior = DeclaredBehavior(network=False)
-        def run_scan(self):
-            return ToolExecution(self.name, ExecutionStatus.COMPLETED, findings=[finding("Observed", "Evidence available.", self.name, {"host": self.target.identifier})])
+# At module level, because Windows starts each tool in a new process, which must find its class.
+class Complete(BaseScanner):
+    name = "complete"
+    supported_target_types = {"network"}
+    declared_behavior = DeclaredBehavior(network=False)
+    def run_scan(self):
+        return ToolExecution(self.name, ExecutionStatus.COMPLETED, findings=[finding("Observed", "Evidence available.", self.name, {"host": self.target.identifier})])
 
-    class Broken(BaseScanner):
-        name = "broken"
-        supported_target_types = {"network"}
-        declared_behavior = DeclaredBehavior(network=False)
-        def run_scan(self): raise RuntimeError("controlled scanner error")
 
-    class ConstructorBroken(Complete):
-        name = "constructor-broken"
-        def __init__(self): raise RuntimeError("controlled constructor error")
+class Broken(BaseScanner):
+    name = "broken"
+    supported_target_types = {"network"}
+    declared_behavior = DeclaredBehavior(network=False)
+    def run_scan(self): raise RuntimeError("controlled scanner error")
 
-    class CleanupBroken(Complete):
-        name = "cleanup-broken"
-        def run_scan(self): return ToolExecution(self.name, ExecutionStatus.COMPLETED)
-        def cleanup(self): raise RuntimeError("cleanup error")
 
-    class RequiresConfig(Complete):
-        name = "configured"
-        def check_dependencies(self): return False, "CONFIG: missing controlled test config"
+class ConstructorBroken(Complete):
+    name = "constructor-broken"
+    def __init__(self): raise RuntimeError("controlled constructor error")
 
-    class Missing(Complete):
-        name = "missing"
-        def check_dependencies(self): return False, "Install controlled test dependency"
 
-    class Skipped(Complete):
-        name = "skipped"
-        def check_dependencies(self): return False, "SKIP: incompatible controlled fixture"
+class CleanupBroken(Complete):
+    name = "cleanup-broken"
+    def run_scan(self): return ToolExecution(self.name, ExecutionStatus.COMPLETED)
+    def cleanup(self): raise RuntimeError("cleanup error")
 
-    class Unsupported(Complete):
-        name = "unsupported"
-        def check_dependencies(self): return False, "UNSUPPORTED: controlled platform restriction"
 
+class RequiresConfig(Complete):
+    name = "configured"
+    def check_dependencies(self): return False, "CONFIG: missing controlled test config"
+
+
+class Missing(Complete):
+    name = "missing"
+    def check_dependencies(self): return False, "Install controlled test dependency"
+
+
+class Skipped(Complete):
+    name = "skipped"
+    def check_dependencies(self): return False, "SKIP: incompatible controlled fixture"
+
+
+class Unsupported(Complete):
+    name = "unsupported"
+    def check_dependencies(self): return False, "UNSUPPORTED: controlled platform restriction"
+
+
+def test_execution_statuses_partial_coverage_and_cleanup_failure_are_reported(tmp_path):
     manager = PluginManager()
     for scanner in (Complete, Broken, ConstructorBroken, CleanupBroken, RequiresConfig, Missing, Skipped, Unsupported):
         manager.register(scanner)
-    result = SecurityOrchestrator(manager).assess(target())
+    result = SecurityOrchestrator(manager, **allowed(tmp_path, approvals=asks(*(f"{scanner.name}.run" for scanner in (Complete, Broken, ConstructorBroken, CleanupBroken, RequiresConfig, Missing, Skipped, Unsupported))))).assess(target())
     summary = result.consolidated
     assert summary.successful_scanner_count == 2
     assert summary.failed_scanner_count == 3  # constructor, scanner, and cleanup errors
@@ -259,15 +269,16 @@ def test_empty_results_are_unknown_and_warn_against_clean_security_claim():
     assert result.consolidated.successful_scanner_count == 0
 
 
+class CliScanner(BaseScanner):
+    name = "cli-test"
+    supported_target_types = {"network"}
+    declared_behavior = DeclaredBehavior(network=False)
+    def run_scan(self):
+        return ToolExecution(self.name, ExecutionStatus.COMPLETED, findings=[finding("CLI finding", "Controlled CLI evidence.", self.name, {"host": self.target.identifier, "port": 443})])
+
+
 def test_cli_json_and_summary_show_consolidated_assessment(monkeypatch, tmp_path, capsys):
     from treatmind_security_engine import cli
-
-    class CliScanner(BaseScanner):
-        name = "cli-test"
-        supported_target_types = {"network"}
-        declared_behavior = DeclaredBehavior(network=False)
-        def run_scan(self):
-            return ToolExecution(self.name, ExecutionStatus.COMPLETED, findings=[finding("CLI finding", "Controlled CLI evidence.", self.name, {"host": self.target.identifier, "port": 443})])
 
     def register_test(manager):
         manager.register(CliScanner)
@@ -281,7 +292,7 @@ def test_cli_json_and_summary_show_consolidated_assessment(monkeypatch, tmp_path
     monkeypatch.setattr(cli, "register_network_plugins", lambda manager: manager)
     monkeypatch.setattr(cli, "register_reconnaissance_plugins", lambda manager: manager)
 
-    common = ["--target", "192.0.2.10", "--type", "network", "--scope", "192.0.2.0/24"]
+    common = ["--target", "192.0.2.10", "--type", "network", "--scope", "192.0.2.0/24", *(part for name in asks("cli-test.run") for part in ("--approve", name))]
     assert cli.main(common + ["--summary"]) == 0
     summary_output = capsys.readouterr().out
     assert "Overall risk:" in summary_output

@@ -6,7 +6,7 @@ import types
 
 import pytest
 
-from _authorization import SharedCalls
+from _authorization import SharedCalls, needs_copied_process
 from treatmind_security_engine.core import (
     ExecutionStatus, FindingCorrelator, FindingDeduplicator, FindingNormalizer, PluginManager, SecurityOrchestrator,
 )
@@ -115,6 +115,7 @@ def test_ldap_configured_connection_failure_remains_failed(monkeypatch):
     assert "ConnectionError" in result.message
 
 
+@needs_copied_process
 def test_impacket_explicit_authorization_and_scope_are_both_required(monkeypatch,tmp_path):
     pytest.importorskip("impacket")
     constants=__import__("impacket.smbconnection",fromlist=["SMBConnection"])
@@ -146,6 +147,7 @@ def test_impacket_explicit_authorization_and_scope_are_both_required(monkeypatch
     assert calls==["connected"]
 
 
+@needs_copied_process
 def test_cli_enable_smb_runs_only_for_scoped_target(monkeypatch,capsys,tmp_path):
     pytest.importorskip("impacket")
     from treatmind_security_engine import cli

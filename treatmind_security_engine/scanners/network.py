@@ -113,6 +113,9 @@ class NmapScanner(NetworkScanner):
                    (tuple(map(int, item.split("-"))) if "-" in item else (int(item), int(item))
                     for item in self.normalize_ports(self.ports).split(",")))
 
+    def own_time_limit(self):
+        return float(self._timeouts()[0])
+
     def _timeouts(self):
         # python-nmap's timeout is a wall-clock deadline for the child process.
         # --host-timeout is Nmap's per-host upper bound. Defaults scale by profile.

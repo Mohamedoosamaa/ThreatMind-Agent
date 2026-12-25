@@ -10,15 +10,19 @@ from pathlib import Path
 
 import pytest
 
-from _authorization import allowed
+from _authorization import LIMITED, allowed, asks
 from treatmind_security_engine.core.result import ExecutionStatus
 from treatmind_security_engine.engine import SecurityEngine
+from treatmind_security_engine.registry import build_platform_tool_registry
 from treatmind_security_engine.scanners.blue_team import BLUE_TEAM_SCANNERS
 from treatmind_security_engine.scanners.blue_team.base import AdapterError, ServiceClient, load_json_events, service_base_url
 from treatmind_security_engine.scanners.blue_team.intelligence import load_indicator_feed
 from treatmind_security_engine.targets import (ArtifactTarget, CaptureTarget, ConfigTarget, DirectoryTarget, DomainTarget,
                                                HostTarget, IPAddressTarget, LogTarget)
 from treatmind_security_engine.verification import fixtures
+
+
+REGISTRY = build_platform_tool_registry()
 
 
 @pytest.fixture(autouse=True)
@@ -30,8 +34,11 @@ def clean_environment(monkeypatch):
 
 def run(tool, target):
     # The stand-in services run on this machine; sending them a value still needs consent, as for a real service.
+    operations = [f"{tool}.{name}" for name in REGISTRY.get(tool).supported_operation_ids]
     with tempfile.TemporaryDirectory() as directory:
-        result = SecurityEngine().run_assessment(target, scanners=[tool], **allowed(Path(directory), consents=["127.0.0.1"]))
+        grants = allowed(Path(directory), consents=["127.0.0.1"], approvals=asks(*operations))
+        with grants["audit"]:
+            result = SecurityEngine().run_assessment(target, scanners=[tool], **grants)
     assert [item.tool for item in result.executions] == [tool]
     return result.executions[0]
 
@@ -346,7 +353,13 @@ def test_unexpected_errors_never_quote_evidence(tmp_path, monkeypatch):
     def explode(self):
         raise RuntimeError("line with sensitive evidence")
     monkeypatch.setattr(LogAnalysisScanner, "analyze", explode)
-    execution = run("log-analysis", file_target(LogTarget, tmp_path / "a.log", "x"))
+    target = file_target(LogTarget, tmp_path / "a.log", "x")
+    if LIMITED:
+        execution = run("log-analysis", target)
+    else:  # the changed method exists only in this process, and Windows starts a tool in a new one
+        scanner = LogAnalysisScanner()
+        scanner.initialize(target)
+        execution = scanner.run_scan()
     assert execution.status is ExecutionStatus.FAILED and "sensitive" not in execution.message
 
 

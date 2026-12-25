@@ -30,6 +30,7 @@ from urllib.parse import urlsplit
 
 from ..core import name_resolution
 from ..core.result import ExecutionStatus, ToolExecution
+from ..core.tool_environment import for_installer, for_tool
 from ..registry.dependency_manifest import PROGRAMS
 from ..registry.platform_catalog import build_platform_tool_registry, tool_profile
 from ..targets import (APITarget, ArtifactTarget, AuthenticationTarget, BinaryTarget, CaptureTarget, CertificateTarget,
@@ -97,7 +98,8 @@ class CaseContext:
         return self.stack.enter_context(fixtures.http_service())
 
     def process(self, arguments: list[str], port: int | None = None) -> subprocess.Popen:
-        child = subprocess.Popen(arguments, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        child = subprocess.Popen(arguments, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                 env=for_installer())
 
         def stop():
             child.terminate()
@@ -429,7 +431,8 @@ def _program_version(path: str, name: str, modified: int) -> str | None:
     if kernel_limit.status()[0]:
         command = [sys.executable, "-I", "-c", _START_LIMITED, kernel_limit.__file__, *command]
     try:
-        completed = subprocess.run(command, capture_output=True, text=True, timeout=20, stdin=subprocess.DEVNULL)
+        completed = subprocess.run(command, capture_output=True, text=True, timeout=20, stdin=subprocess.DEVNULL,
+                                   env=for_tool(name, network=False))
     except (OSError, subprocess.SubprocessError):
         return None
     found = _VERSION_NUMBER.search(completed.stdout + completed.stderr)

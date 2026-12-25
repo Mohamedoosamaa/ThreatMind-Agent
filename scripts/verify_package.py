@@ -136,7 +136,10 @@ def sdist_round_trip(sdist: Path, wheel_names: list[str], epoch: str, check: Che
     work = Path(tempfile.mkdtemp(prefix="treatmind-sdist-"))
     try:
         with tarfile.open(sdist) as archive:
-            archive.extractall(work, filter="data") if sys.version_info >= (3, 12) else archive.extractall(work)
+            if hasattr(tarfile, "data_filter"):
+                archive.extractall(work, filter="data")
+            else:  # an older patch release of Python; this script built the archive a moment ago
+                archive.extractall(work)  # nosec B202
         source = next(path for path in work.iterdir() if path.is_dir())
         out = work / "out"
         run([sys.executable, "-m", "build", "--no-isolation", "--wheel", "--outdir", str(out), str(source)],

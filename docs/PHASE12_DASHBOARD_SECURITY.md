@@ -1,5 +1,8 @@
 # Phase 12: Dashboard Access Protection
 
+> **Outdated in part.** The dashboard has browser sessions, limits wrong tokens and refuses guessable ones. [Security](../SECURITY.md) describes the
+> present state.
+
 The web dashboard requires `TREATMIND_DASHBOARD_TOKEN`, with at least 32
 characters. Send it as `Authorization: Bearer <token>` for every request. The
 comparison is constant-time, missing or incorrect tokens receive HTTP 401, and

@@ -121,6 +121,19 @@ def choose_environment(root: Path, wanted: str | None, python: Interpreter, lock
     return found, "", f"{path.name} is not used, because {reason}. Name another folder with --environment."
 
 
+def _present_step(name: str, versions: str, entry: str, environment: Environment) -> Step | None:
+    """Without a lock file: whether the installed version, if there is one, is within the limits."""
+    present = environment.packages.get(normalized(name))
+    if present is None:
+        return None
+    lowest, _, limit = versions.partition(",<")
+    if limit and version_key(present) >= version_key(limit):
+        return Step(name, present, "left out", f"Version {present} is installed, and TreatMind needs one below {limit}. Nothing is downgraded. Uninstall {name} from this environment "
+                                               "and run the installer again.")
+    fine = version_key(present) >= version_key(lowest)
+    return Step(name, present if fine else versions, "present" if fine else "update", "" if fine else f"Now {present}.", entry)
+
+
 def _step(name: str, version: str, entry: str, environment: Environment, machine: Machine, python: tuple[int, int]) -> Step:
     present = environment.packages.get(normalized(name))
     if present == version:
@@ -170,18 +183,8 @@ def make_plan(root: str | Path, groups, *, environment: str | None = None, pytho
         for name, version, entry in entries:
             if name not in done:
                 done.add(name)
-                if lock is None and normalized(name) in place.packages:
-                    present = place.packages[normalized(name)]
-                    lowest, _, limit = version.partition(",<")
-                    if limit and version_key(present) >= version_key(limit):
-                        item.steps.append(Step(name, present, "left out", f"Version {present} is installed, and TreatMind needs one below {limit}. "
-                                                                          f"Nothing is downgraded. Uninstall {name} from this environment and "
-                                                                          "run the installer again."))
-                        continue
-                    fine = version_key(present) >= version_key(lowest)
-                    item.steps.append(Step(name, present if fine else version, "present" if fine else "update", "" if fine else f"Now {present}.", entry))
-                else:
-                    item.steps.append(_step(name, version, entry, place, machine, interpreter.series))
+                step = _present_step(name, version, entry, place) if lock is None else None
+                item.steps.append(step or _step(name, version, entry, place, machine, interpreter.series))
         item.steps += [Step(entry.name, entry.versions, "left out", f"Not offered for Python {interpreter.series[0]}.{interpreter.series[1]}. {entry.reason}")
                        for entry in excluded if entry.name in group.packages]
         plan.groups.append(item)
@@ -224,7 +227,7 @@ def _own_plan(main: Plan, label: str, python: Interpreter, without_lock: bool, c
     group = GroupPlan(label, ", ".join(item.reason for item in packages))
     for item in ([(entry.name, entry.version, entry.text) for entry in read_lock(lock_path).values()] if lock_path else
                  [(entry.name, entry.versions, entry.requirement) for entry in packages]):
-        group.steps.append(_step(*item, place, main.machine, python.series))
+        group.steps.append((None if lock_path else _present_step(*item, place)) or _step(*item, place, main.machine, python.series))
     plan.groups.append(group)
     if check:
         for item in packages:

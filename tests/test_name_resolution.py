@@ -50,7 +50,8 @@ def test_addresses_and_localhost_need_no_lookup():
 
 def test_a_web_target_with_a_name_also_asks_for_the_dns_servers(servers, tmp_path):
     named = describe_operation("aiohttp", "inspect_http", WebTarget("https://sample.example/", "web", ["sample.example"]))
-    assert "192.0.2.53" in named.missing_consents and "sample.example" in str([item.data for item in named.recipients])
+    server = "unknown-DNS-server" if sys.platform == "win32" else "192.0.2.53"  # Windows has no resolv.conf. An unknown server needs consent as well.
+    assert server in named.missing_consents and "sample.example" in str([item.data for item in named.recipients])
     assert describe_operation("aiohttp", "inspect_http", sample_targets(tmp_path)["web"]).recipients == ()
 
 

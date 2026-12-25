@@ -1,0 +1,11 @@
+# Newer versions of the GitHub actions. Python packages are not listed: their lock files are made and tested together,
+# see tools/install_dependencies.py. The workflow "security" reports known weaknesses in them.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      actions:
+        patterns: ["*"]
