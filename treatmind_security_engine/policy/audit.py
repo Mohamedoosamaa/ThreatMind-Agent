@@ -250,7 +250,8 @@ class AuditLog:
     def verify_checkpoint(self, checkpoint: Mapping[str, Any], key: bytes | None = None) -> str:
         if checkpoint.get("format") != CHECKPOINT_FORMAT:
             raise ValueError("this is not a TreatMind audit checkpoint")
-        if key is not None and not hmac.compare_digest(str(checkpoint.get("code", "")), _code(checkpoint, key)):
+        if key is not None and not hmac.compare_digest(
+                str(checkpoint.get("code", "")).encode("utf-8", "surrogatepass"), _code(checkpoint, key).encode("ascii")):
             return WRONG_CODE
         if checkpoint.get("database_id") != self.database_id:
             return ANOTHER_DATABASE

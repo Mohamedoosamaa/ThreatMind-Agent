@@ -224,6 +224,38 @@ _FRONTEND_ASSETS = {
 }
 
 
+# Sent with every answer, also with errors and live streams. No HSTS: the dashboard is plain HTTP on this machine.
+SECURITY_HEADERS = (
+    ("Cache-Control", "no-store"),
+    ("X-Content-Type-Options", "nosniff"),
+    ("Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; "
+                                "img-src 'self' data:; form-action 'self'; base-uri 'none'; frame-ancestors 'none'"),
+    ("Referrer-Policy", "no-referrer"),
+    ("Permissions-Policy", "camera=(), microphone=(), geolocation=(), payment=(), usb=()"),
+    ("Cross-Origin-Opener-Policy", "same-origin"),
+    ("Cross-Origin-Resource-Policy", "same-origin"),
+)
+
+
+def _same(supplied: str, expected: str) -> bool:
+    """Constant-time comparison. ``compare_digest`` refuses text with non-ASCII characters, so compare bytes."""
+    return hmac.compare_digest(supplied.encode("utf-8", "surrogateescape"), expected.encode("utf-8"))
+
+
+def _length(text: str, maximum: int) -> int | None:
+    """The value of a Content-Length header, or None. ``isdigit`` alone also accepts characters such as a superscript two."""
+    if not text.isascii() or not text.isdigit() or len(text) > 9 or int(text) > maximum:
+        return None
+    return int(text)
+
+
+def _json_object(raw: bytes) -> Any:
+    try:
+        return json.loads(raw.decode("utf-8"), object_pairs_hook=_unique_object)
+    except RecursionError:
+        raise ValueError("the JSON is nested too deeply") from None
+
+
 class _DashboardHTTPServer(ThreadingHTTPServer):
     daemon_threads = False
     block_on_close = True
@@ -379,12 +411,24 @@ def _truncation_notice(shown: int, limit: int, noun: str, more_href: str) -> str
     return "<p class=empty>" + text + "</p>"
 
 
-def _capabilities_html(payload: dict[str, Any]) -> str:
-    overview = payload["overview"]
-    cards = "".join("<div class=card><b>" + str(overview[key]) + "</b>" + escape(label) + "</div>"
-                    for key, label in (("total", "Registered"), ("available", "Available (verified)"),
-                                       ("unverified", "Unverified"), ("misconfigured", "Misconfigured"),
-                                       ("unavailable", "Unavailable"), ("unknown", "Unknown")))
+def _capabilities_html(payload: dict[str, Any], tools: list[dict[str, Any]] | None = None) -> str:
+    """``tools`` comes from the tool registry of the console, so that both pages give the same answer."""
+    if tools is None:
+        overview = payload["overview"]
+        labels = (("total", "Registered"), ("available", "Available (verified)"), ("unverified", "Unverified"),
+                  ("misconfigured", "Misconfigured"), ("unavailable", "Unavailable"), ("unknown", "Unknown"))
+        explanation = ("<em>Available</em> requires a passed offline operation self-test; tools whose "
+                       "prerequisites are present but untested are <em>Unverified</em>.")
+    else:
+        from .tool_catalog import ToolCatalog
+        overview = ToolCatalog.summary(tools)
+        labels = (("total", "Registered"), ("ready", "Ready"), ("operational", "Proven to work"),
+                  ("verification_failed", "Failed their test"), ("stale_verification", "Test out of date"),
+                  ("never_tested", "Never tested"))
+        explanation = ("<em>Ready</em> means that everything the tool needs is present. <em>Proven to work</em> means that the real "
+                       "tool gave the expected result in a controlled run on this system. The groups overlap.")
+    known = {item["tool_id"]: item for item in tools or ()}
+    cards = "".join("<div class=card><b>" + str(overview[key]) + "</b>" + escape(label) + "</div>" for key, label in labels)
     settings = payload["fallback_settings"]
     if settings is None:
         settings_html = "<p class=empty>Planner fallback settings are not known to this read-only dashboard.</p>"
@@ -400,23 +444,27 @@ def _capabilities_html(payload: dict[str, Any]) -> str:
                          _badge({True: "enabled", False: "disabled", None: "not applicable"}[settings["provider_fallback_enabled"]]) + "</p>")
     rows = "".join(
         "<tr><td><b>" + escape(item["display_name"]) + "</b><br><code>" + escape(item["tool_id"]) + "</code></td><td>" +
-        _badge(item["status"]) + "<br><small>" + escape(item["reason_code"]) + "</small></td><td>" +
-        _badge(item["operational_readiness"]) + "<br><small>" + escape(item["verification"]) + "</small></td><td>" +
+        (_badge(known[item["tool_id"]]["readiness_status"]) + "</td><td>" + _badge(known[item["tool_id"]]["operational_status"])
+         if item["tool_id"] in known else
+         _badge(item["status"]) + "<br><small>" + escape(item["reason_code"]) + "</small></td><td>" +
+         _badge(item["operational_readiness"]) + "<br><small>" + escape(item["verification"]) + "</small>") + "</td><td>" +
         _names(item["missing_dependencies"]) + "</td><td>" + _names(item["missing_executables"]) + "</td><td>" +
         _names(item["missing_configuration"]) + "</td><td>" +
         ("not required" if item["auth_items_required"] == 0 else
          ("configured" if item["auth_configured"] else str(item["auth_items_missing"]) + " missing")) + "</td><td>" +
         escape(item["permission_status"]) + "</td><td>" + _names(item["supported_target_types"]) + "</td><td>" +
         _names(item["supported_operations"]) + "</td><td>" + escape(item["safety_classification"]) + "</td><td>" +
-        escape(item["inspected_at"] or "—") + "</td><td>" + escape(item["reason"]) + "</td></tr>"
+        escape(item["inspected_at"] or "—") + "</td><td>" +
+        escape(known[item["tool_id"]]["operational_reason"]
+               if known.get(item["tool_id"], {}).get("readiness_status") == "READY" else item["reason"]) + "</td></tr>"
         for item in payload["items"])
-    table = ("<table><thead><tr><th>Tool</th><th>Status</th><th>Readiness</th><th>Missing dependencies</th>"
+    table = ("<table><thead><tr><th>Tool</th>" + ("<th>Status</th><th>Readiness</th>" if tools is None else
+                                                     "<th>Readiness</th><th>Controlled test</th>") + "<th>Missing dependencies</th>"
              "<th>Missing executables</th><th>Missing configuration</th><th>Authentication</th><th>Permissions</th>"
              "<th>Targets</th><th>Operations</th><th>Safety</th><th>Last inspected</th><th>Reason</th></tr></thead><tbody>" +
              rows + "</tbody></table>") if payload["items"] else "<p class=empty>No capabilities are registered.</p>"
     return ("<h1>Capabilities</h1><p>Live inspection of this process's environment. Inspection never runs a scanner "
-            "or contacts a target. <em>Available</em> requires a passed offline operation self-test; tools whose "
-            "prerequisites are present but untested are <em>Unverified</em>.</p><div class=cards>" + cards +
+            "or contacts a target. " + explanation + "</p><div class=cards>" + cards +
             "</div><h2>Fallback settings</h2>" + settings_html + "<h2>Capability details</h2>" + table)
 
 
@@ -532,18 +580,48 @@ def create_dashboard_server(database: str | Path, *, host: str = "127.0.0.1", po
 
     class Handler(BaseHTTPRequestHandler):
         server_version = "TreatMindLocalDashboard/1"
+        _answer_started = False
+
+        def version_string(self) -> str:
+            return self.server_version  # without the Python version
+
+        def end_headers(self) -> None:
+            for name, value in SECURITY_HEADERS:
+                self.send_header(name, value)
+            super().end_headers()
+
+        def send_response(self, code, message=None) -> None:
+            self._answer_started = True
+            super().send_response(code, message)
+
+        def send_error(self, code, message=None, explain=None) -> None:
+            if self.command is None:  # a broken first line: Python before 3.13 would answer without status and headers
+                self.request_version = "HTTP/1.0"
+            super().send_error(code, message, explain)
+
+        def _guarded(self, action) -> None:
+            """Last safety net: an unforeseen error is answered and shown in system health, without data from the request."""
+            self._answer_started = False
+            try:
+                urlsplit(self.path)
+            except ValueError:
+                self._json(400, {"error": "invalid address"})
+                return
+            try:
+                action()
+            except (BrokenPipeError, ConnectionResetError):
+                self.close_connection = True
+            except Exception as exc:
+                self.close_connection = True
+                self._report("api.request_failed", "FAILED", EventSeverity.ERROR, error_type=type(exc).__name__)
+                if not self._answer_started:
+                    self._json(500, {"error": "The dashboard could not complete this request."})
 
         def _send(self, status: int, body: bytes, content_type: str,
                   extra_headers: tuple[tuple[str, str], ...] = ()) -> None:
             self.send_response(status)
             self.send_header("Content-Type", content_type)
             self.send_header("Content-Length", str(len(body)))
-            self.send_header("Cache-Control", "no-store")
-            self.send_header("X-Content-Type-Options", "nosniff")
-            self.send_header("Content-Security-Policy", "default-src 'none'; script-src 'self'; "
-                             "style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self' data:; "
-                             "form-action 'self'; base-uri 'none'; frame-ancestors 'none'")
-            self.send_header("Referrer-Policy", "no-referrer")
             for name, value in extra_headers:
                 self.send_header(name, value)
             self.end_headers()
@@ -601,7 +679,6 @@ def create_dashboard_server(database: str | Path, *, host: str = "127.0.0.1", po
                 return
             self.send_response(401)
             self.send_header("WWW-Authenticate", 'Bearer realm="TreatMind Local"')
-            self.send_header("Cache-Control", "no-store")
             self.send_header("Content-Length", "0")
             self.end_headers()
 
@@ -666,15 +743,15 @@ def create_dashboard_server(database: str | Path, *, host: str = "127.0.0.1", po
                 ):
                     self._json(403, {"error": "origin rejected"})
                     return
-            raw_length = self.headers.get("Content-Length", "")
-            if not raw_length.isdigit() or len(raw_length) > 4 or int(raw_length) > 4096:
+            length = _length(self.headers.get("Content-Length", ""), 4096)
+            if length is None:
                 self._json(413, {"error": "login request is too large or invalid"})
                 return
             if self.headers.get_content_type().casefold() != "application/x-www-form-urlencoded":
                 self._json(415, {"error": "form submission is required"})
                 return
             try:
-                form = parse_qs(self.rfile.read(int(raw_length)).decode("utf-8"),
+                form = parse_qs(self.rfile.read(length).decode("utf-8"),
                                 keep_blank_values=True, strict_parsing=True, max_num_fields=2)
             except (UnicodeDecodeError, ValueError):
                 self._json(400, {"error": "login request rejected"})
@@ -685,7 +762,7 @@ def create_dashboard_server(database: str | Path, *, host: str = "127.0.0.1", po
             supplied_csrf = form.get("csrf_token", [""])[0] if set(form) == {"csrf_token", "token"} else ""
             if (challenge is None or challenge["expires_at"] <= time.monotonic() or
                     len(form.get("csrf_token", [])) != 1 or len(form.get("token", [])) != 1 or
-                    not hmac.compare_digest(supplied_csrf, challenge["csrf_token"])):
+                    not _same(supplied_csrf, challenge["csrf_token"])):
                 self._json(403, {"error": "login request rejected"})
                 return
             supplied_token = form["token"][0]
@@ -725,19 +802,19 @@ def create_dashboard_server(database: str | Path, *, host: str = "127.0.0.1", po
                 return
             if not self._host_origin_valid(require_origin=True):
                 return
-            raw_length = self.headers.get("Content-Length", "")
-            if (not raw_length.isdigit() or len(raw_length) > 4 or int(raw_length) > 2048 or
+            length = _length(self.headers.get("Content-Length", ""), 2048)
+            if (length is None or
                     self.headers.get_content_type().casefold() != "application/x-www-form-urlencoded"):
                 self._json(400, {"error": "logout request rejected"})
                 return
             try:
-                form = parse_qs(self.rfile.read(int(raw_length)).decode("utf-8"),
+                form = parse_qs(self.rfile.read(length).decode("utf-8"),
                                 keep_blank_values=True, strict_parsing=True, max_num_fields=1)
             except (UnicodeDecodeError, ValueError):
                 self._json(400, {"error": "logout request rejected"})
                 return
             supplied_csrf = form.get("csrf_token", [""])[0]
-            if set(form) != {"csrf_token"} or len(form["csrf_token"]) != 1 or not hmac.compare_digest(
+            if set(form) != {"csrf_token"} or len(form["csrf_token"]) != 1 or not _same(
                     supplied_csrf, self._auth_session["csrf_token"]):
                 self._json(403, {"error": "logout request rejected"})
                 return
@@ -828,16 +905,16 @@ def create_dashboard_server(database: str | Path, *, host: str = "127.0.0.1", po
             try:
                 if self.server.api is None:
                     raise ApiError(503, "The platform service is not configured for this dashboard.")
-                raw_length = self.headers.get("Content-Length", "0")
-                if not raw_length.isascii() or not raw_length.isdigit() or len(raw_length) > 5 or int(raw_length) > 32768:
+                length = _length(self.headers.get("Content-Length", "0"), 32768)
+                if length is None:
                     raise ApiError(413, "The request is too large.")
                 if parsed.query:
                     raise ApiError(400, "Unsupported query parameter.")
                 if self.headers.get_content_type().casefold() != "application/json":
                     raise ApiError(415, "The request must be JSON.")
-                raw = self.rfile.read(int(raw_length))
+                raw = self.rfile.read(length)
                 try:
-                    body = json.loads(raw.decode("utf-8"), object_pairs_hook=_unique_object) if raw else {}
+                    body = _json_object(raw) if raw else {}
                 except ValueError:
                     raise ApiError(400, "The request is not valid JSON.") from None
                 status, value = self.server.api.post(parsed.path, body)
@@ -873,6 +950,18 @@ def create_dashboard_server(database: str | Path, *, host: str = "127.0.0.1", po
             return settings
 
         def do_GET(self):
+            self._guarded(self._get)
+
+        def do_POST(self):
+            self._guarded(self._post)
+
+        def do_PUT(self):
+            self._guarded(self._unsupported)
+
+        def do_DELETE(self):
+            self._guarded(self._unsupported)
+
+        def _get(self) -> None:
             request_path = urlsplit(self.path).path
 
             if request_path == "/favicon.ico":
@@ -1018,8 +1107,6 @@ def create_dashboard_server(database: str | Path, *, host: str = "127.0.0.1", po
                     try:
                         self.send_response(200)
                         self.send_header("Content-Type", "text/event-stream; charset=utf-8")
-                        self.send_header("Cache-Control", "no-store")
-                        self.send_header("X-Content-Type-Options", "nosniff")
                         self.send_header("X-Accel-Buffering", "no")
                         self.end_headers()
                         for _ in range(120):
@@ -1083,8 +1170,9 @@ def create_dashboard_server(database: str | Path, *, host: str = "127.0.0.1", po
                                    "for this dashboard process.</p>")
                     else:
                         try:
-                            content = _capabilities_html(_capability_payload(service.inspect_all(),
-                                                                             self._planning_settings()))
+                            content = _capabilities_html(
+                                _capability_payload(service.inspect_all(), self._planning_settings()),
+                                self.server.platform.catalog.tools() if self.server.platform is not None else None)
                         except Exception as exc:
                             content = ("<h1>Capabilities</h1><p class=error>Capability inspection failed (" +
                                        escape(type(exc).__name__) + ").</p>")
@@ -1127,7 +1215,7 @@ def create_dashboard_server(database: str | Path, *, host: str = "127.0.0.1", po
             except (TypeError, ValueError, sqlite3.Error):
                 self._json(400, {"error": "invalid dashboard request"})
 
-        def do_POST(self):
+        def _post(self) -> None:
             if urlsplit(self.path).path == "/login":
                 self._login()
                 return
@@ -1140,7 +1228,7 @@ def create_dashboard_server(database: str | Path, *, host: str = "127.0.0.1", po
                 if not self._host_origin_valid(require_origin=True):
                     return
                 supplied_csrf = self.headers.get("X-CSRF-Token", "")
-                if not hmac.compare_digest(supplied_csrf, self._auth_session["csrf_token"]):
+                if not _same(supplied_csrf, self._auth_session["csrf_token"]):
                     self._json(403, {"error": "state-changing request rejected"})
                     return
             if urlsplit(self.path).path.startswith("/api/v1/"):
@@ -1153,15 +1241,15 @@ def create_dashboard_server(database: str | Path, *, host: str = "127.0.0.1", po
                 self._json(503, {"error": "assessment controls are not configured"})
                 return
             try:
-                raw_length = self.headers.get("Content-Length", "0")
-                if not raw_length.isdigit() or int(raw_length) > 8192:
+                length = _length(self.headers.get("Content-Length", "0"), 8192)
+                if length is None:
                     self._json(413, {"error": "request body is too large or invalid"})
                     return
                 parsed = urlsplit(self.path)
                 prefix = "/api/assessments/"
                 cancel_suffix = "/cancel"
                 if parsed.path.startswith(prefix) and parsed.path.endswith(cancel_suffix) and not parsed.query:
-                    if int(raw_length) != 0:
+                    if length != 0:
                         self._json(400, {"error": "cancellation request does not accept a body"})
                         return
                     assessment_id = parsed.path[len(prefix):-len(cancel_suffix)].strip("/")
@@ -1172,16 +1260,16 @@ def create_dashboard_server(database: str | Path, *, host: str = "127.0.0.1", po
                 if self.headers.get_content_type().casefold() != "application/json":
                     self._json(415, {"error": "application/json is required"})
                     return
-                body = self.rfile.read(int(raw_length)) if raw_length else b"{}"
+                body = self.rfile.read(length)
                 if self.path == "/api/assessments":
-                    request = json.loads(body.decode("utf-8"), object_pairs_hook=_unique_object)
+                    request = _json_object(body)
                     assessment_id = self.server.controller.start(request)
                     self._json(202, {"assessment_id": assessment_id, "state": "READY", "execution": "scheduled"})
                     return
                 report_suffix = "/report"
                 if parsed.path.startswith(prefix) and parsed.path.endswith(report_suffix) and not parsed.query:
                     assessment_id = parsed.path[len(prefix):-len(report_suffix)].strip("/")
-                    request = json.loads(body.decode("utf-8"), object_pairs_hook=_unique_object)
+                    request = _json_object(body)
                     if not isinstance(request, dict) or set(request) != {"format"}:
                         self._json(400, {"error": "report request fields do not match the supported schema"})
                         return
@@ -1199,8 +1287,8 @@ def create_dashboard_server(database: str | Path, *, host: str = "127.0.0.1", po
                 self._json(503, {"error": "capability inspection is not configured"})
                 return
             try:
-                raw_length = self.headers.get("Content-Length", "0")
-                if not raw_length.isdigit() or int(raw_length) > 1024:
+                length = _length(self.headers.get("Content-Length", "0"), 1024)
+                if length is None:
                     self._json(413, {"error": "request body is too large or invalid"})
                     return
                 if urlsplit(self.path).query:
@@ -1209,8 +1297,8 @@ def create_dashboard_server(database: str | Path, *, host: str = "127.0.0.1", po
                 if self.headers.get_content_type().casefold() != "application/json":
                     self._json(415, {"error": "application/json is required"})
                     return
-                body = self.rfile.read(int(raw_length)) if int(raw_length) else b"{}"
-                request = json.loads(body.decode("utf-8"), object_pairs_hook=_unique_object)
+                body = self.rfile.read(length) if length else b"{}"
+                request = _json_object(body)
                 if not isinstance(request, dict) or set(request) - {"verify"} or not isinstance(
                         request.get("verify", False), bool):
                     self._json(400, {"error": "refresh request fields do not match the supported schema"})
@@ -1221,11 +1309,7 @@ def create_dashboard_server(database: str | Path, *, host: str = "127.0.0.1", po
             except (TypeError, ValueError, UnicodeDecodeError):
                 self._json(400, {"error": "capability refresh request rejected"})
 
-        def do_PUT(self):
-            if self._authorized():
-                self._json(405, {"error": "unsupported method"})
-
-        def do_DELETE(self):
+        def _unsupported(self) -> None:
             if self._authorized():
                 self._json(405, {"error": "unsupported method"})
 

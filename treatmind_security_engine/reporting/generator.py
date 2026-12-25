@@ -26,7 +26,8 @@ _INLINE_SECRET = re.compile(r"(?i)(\b(?:authorization\s*:\s*(?:bearer|basic)\s+|
 _INLINE_ASSIGNMENT = re.compile(r"(?i)\b(password|passwd|secret|token|api[_-]?key|private[_-]?key)\b(\s*[=:]\s*)(?:\"[^\"]*\"|'[^']*'|[^\s,;&]+)")
 _URL_USERINFO = re.compile(r"(?i)(https?://)[^/@\s]+@")
 _URL_SECRET_PARAMETER = re.compile(r"(?i)([?&](?:password|passwd|secret|token|api[_-]?key|access_token|auth)=)[^&#\s]+")
-_WINDOWS_PATH = re.compile(r"(?i)(?:[A-Z]:[\\/](?:[^\\/\s]+[\\/])*[^\\/\s,;]*)|(?:\\\\[^\\/\s]+[\\/][^\\/\s,;]*)")
+# The last letter of "http://" is not a drive. Anything else that could be a path is still removed.
+_WINDOWS_PATH = re.compile(r"(?i)(?:(?:(?<![A-Z0-9])[A-Z]:|[A-Z]:(?!//))[\\/]+(?:[^\\/\s]+[\\/]+)*[^\\/\s,;]*)|(?:\\\\[^\\/\s]+[\\/][^\\/\s,;]*)")
 _JWT = re.compile(r"\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b")
 _PEM = re.compile(r"-----BEGIN [^-]*PRIVATE KEY-----.*?-----END [^-]*PRIVATE KEY-----", re.S)
 _SAFE = re.compile(r"[^A-Za-z0-9._-]+")
