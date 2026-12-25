@@ -609,6 +609,22 @@ def test_an_unknown_operation_is_a_configuration_error(tmp_path):
     assert result.returncode == 2 and "unknown operation for nmap" in result.stderr
 
 
+def test_a_disguised_program_is_checked_by_every_suitable_tool_and_gets_a_report(board):
+    for module in ("oletools", "yara", "yara_x"):
+        pytest.importorskip(module)
+    (board.evidence / "invoice.pdf").write_bytes(b"MZ" + bytes(58) + b"\x40\0\0\0PE\0\0" + bytes(400))
+    status, body = call(board, "/api/v1/assessments", {"target_type": "artifact", "identifier": "invoice.pdf",
+                                                       "authorized_scope": ["invoice.pdf"], "objective": "Check an attachment"})
+    assert status == 202, body
+    board.controller.wait(body["assessment_id"], 60)
+    detail = call(board, "/api/v1/assessments/" + body["assessment_id"])[1]
+    steps = {item["tool_id"]: item["status"] for item in detail["steps"]}
+    assert detail["state"] == "COMPLETED" and steps["oletools"] == "SKIPPED"
+    assert steps["file-triage"] == steps["yara"] == steps["yara-x"] == "COMPLETED"
+    assert detail["finding_count"] >= 1  # the ending does not match the content
+    assert call(board, f"/api/v1/assessments/{body['assessment_id']}/reports", {"format": "json"})[0] in (200, 201)
+
+
 # ---------------------------------------------------------------- frontend
 def test_every_frontend_file_is_served_with_a_strict_policy(board):
     connection = HTTPConnection("127.0.0.1", board.port, timeout=10)
