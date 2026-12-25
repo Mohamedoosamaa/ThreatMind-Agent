@@ -10,7 +10,7 @@ from pathlib import Path
 
 import pytest
 
-from _authorization import allowed, asks
+from _authorization import LIMITED, allowed, asks
 from treatmind_security_engine.core.result import ExecutionStatus
 from treatmind_security_engine.engine import SecurityEngine
 from treatmind_security_engine.registry import build_platform_tool_registry
@@ -353,7 +353,13 @@ def test_unexpected_errors_never_quote_evidence(tmp_path, monkeypatch):
     def explode(self):
         raise RuntimeError("line with sensitive evidence")
     monkeypatch.setattr(LogAnalysisScanner, "analyze", explode)
-    execution = run("log-analysis", file_target(LogTarget, tmp_path / "a.log", "x"))
+    target = file_target(LogTarget, tmp_path / "a.log", "x")
+    if LIMITED:
+        execution = run("log-analysis", target)
+    else:  # the changed method exists only in this process, and Windows starts a tool in a new one
+        scanner = LogAnalysisScanner()
+        scanner.initialize(target)
+        execution = scanner.run_scan()
     assert execution.status is ExecutionStatus.FAILED and "sensitive" not in execution.message
 
 

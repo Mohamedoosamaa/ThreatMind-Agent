@@ -10,6 +10,7 @@ jwt = pytest.importorskip("jwt")
 jose_jwt = pytest.importorskip("jose.jwt")
 PasswordHasher = pytest.importorskip("argon2").PasswordHasher
 
+from _authorization import allowed, asks
 from treatmind_security_engine.core import ExecutionStatus, PluginManager, SecurityOrchestrator
 from treatmind_security_engine.scanners.authentication import (
     Argon2Scanner, BcryptScanner, JoseScanner, PasslibScanner, PyJWTScanner,
@@ -136,11 +137,11 @@ def test_jose_signature_and_validation(monkeypatch):
     assert any(f.title=="JOSE token is expired" for f in result.findings)
 
 
-def test_jwt_missing_configuration_and_plugin_orchestrator(monkeypatch):
+def test_jwt_missing_configuration_and_plugin_orchestrator(monkeypatch, tmp_path):
     for name in ("TREATMIND_JWT_TOKEN","TREATMIND_JWT_KEY","TREATMIND_JOSE_TOKEN","TREATMIND_JOSE_KEY"):monkeypatch.delenv(name,raising=False)
     manager=register_authentication_plugins(PluginManager())
     assert len(manager.names())==5
-    result=SecurityOrchestrator(manager).assess(target())
+    result=SecurityOrchestrator(manager,**allowed(tmp_path,approvals=asks("bcrypt.analyze_hash"))).assess(target())
     assert len(result.executions)==5
     assert next(x for x in result.executions if x.tool=="pyjwt").status is ExecutionStatus.REQUIRES_CONFIGURATION
     assert next(x for x in result.executions if x.tool=="python-jose").status is ExecutionStatus.REQUIRES_CONFIGURATION

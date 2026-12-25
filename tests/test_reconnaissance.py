@@ -5,7 +5,7 @@ from importlib.machinery import ModuleSpec
 
 import pytest
 
-from _authorization import allowed, asks
+from _authorization import allowed, needs_copied_process
 from treatmind_security_engine.core import ExecutionStatus, PluginManager, SecurityOrchestrator
 from treatmind_security_engine.core.name_resolution import dns_settings
 from treatmind_security_engine.scanners.reconnaissance import (
@@ -27,6 +27,7 @@ def test_scanner_initialization_and_target_validation(cls, target):
     scanner = cls(); scanner.initialize(target); scanner.validate_target(target)
 
 
+@needs_copied_process
 def test_dns_real_adapter_call_and_orchestrator(monkeypatch, tmp_path):
     class Resolver:
         timeout = lifetime = None
@@ -47,7 +48,7 @@ def test_dns_real_adapter_call_and_orchestrator(monkeypatch, tmp_path):
     manager = PluginManager(); manager.register(DNSScanner)
     target = DomainTarget("example.test", "domain", ["example.test"])
     servers = [name.replace(" ", "-") for name in dns_settings().recipients]
-    result = SecurityOrchestrator(manager, **allowed(tmp_path, consents=servers, approvals=asks("dns.run", "dns.lookup_records"))).assess(target)
+    result = SecurityOrchestrator(manager, **allowed(tmp_path, consents=servers)).assess(target)
     assert result.executions[0].status is ExecutionStatus.COMPLETED
     assert result.executions[0].findings[0].evidence["A"] == ["192.0.2.4"]
 

@@ -198,45 +198,54 @@ def test_duplicates_are_one_risk_item_while_independent_sources_raise_confidence
     assert combined[0].source_scanners == ["httpx", "requests"]
 
 
+# At module level, because Windows starts each tool in a new process, which must find its class.
+class Complete(BaseScanner):
+    name = "complete"
+    supported_target_types = {"network"}
+    declared_behavior = DeclaredBehavior(network=False)
+    def run_scan(self):
+        return ToolExecution(self.name, ExecutionStatus.COMPLETED, findings=[finding("Observed", "Evidence available.", self.name, {"host": self.target.identifier})])
+
+
+class Broken(BaseScanner):
+    name = "broken"
+    supported_target_types = {"network"}
+    declared_behavior = DeclaredBehavior(network=False)
+    def run_scan(self): raise RuntimeError("controlled scanner error")
+
+
+class ConstructorBroken(Complete):
+    name = "constructor-broken"
+    def __init__(self): raise RuntimeError("controlled constructor error")
+
+
+class CleanupBroken(Complete):
+    name = "cleanup-broken"
+    def run_scan(self): return ToolExecution(self.name, ExecutionStatus.COMPLETED)
+    def cleanup(self): raise RuntimeError("cleanup error")
+
+
+class RequiresConfig(Complete):
+    name = "configured"
+    def check_dependencies(self): return False, "CONFIG: missing controlled test config"
+
+
+class Missing(Complete):
+    name = "missing"
+    def check_dependencies(self): return False, "Install controlled test dependency"
+
+
+class Skipped(Complete):
+    name = "skipped"
+    def check_dependencies(self): return False, "SKIP: incompatible controlled fixture"
+
+
+class Unsupported(Complete):
+    name = "unsupported"
+    def check_dependencies(self): return False, "UNSUPPORTED: controlled platform restriction"
+
+
 def test_execution_statuses_partial_coverage_and_cleanup_failure_are_reported(tmp_path):
-    class Complete(BaseScanner):
-        name = "complete"
-        supported_target_types = {"network"}
-        declared_behavior = DeclaredBehavior(network=False)
-        def run_scan(self):
-            return ToolExecution(self.name, ExecutionStatus.COMPLETED, findings=[finding("Observed", "Evidence available.", self.name, {"host": self.target.identifier})])
-
-    class Broken(BaseScanner):
-        name = "broken"
-        supported_target_types = {"network"}
-        declared_behavior = DeclaredBehavior(network=False)
-        def run_scan(self): raise RuntimeError("controlled scanner error")
-
-    class ConstructorBroken(Complete):
-        name = "constructor-broken"
-        def __init__(self): raise RuntimeError("controlled constructor error")
-
-    class CleanupBroken(Complete):
-        name = "cleanup-broken"
-        def run_scan(self): return ToolExecution(self.name, ExecutionStatus.COMPLETED)
-        def cleanup(self): raise RuntimeError("cleanup error")
-
-    class RequiresConfig(Complete):
-        name = "configured"
-        def check_dependencies(self): return False, "CONFIG: missing controlled test config"
-
-    class Missing(Complete):
-        name = "missing"
-        def check_dependencies(self): return False, "Install controlled test dependency"
-
-    class Skipped(Complete):
-        name = "skipped"
-        def check_dependencies(self): return False, "SKIP: incompatible controlled fixture"
-
-    class Unsupported(Complete):
-        name = "unsupported"
-        def check_dependencies(self): return False, "UNSUPPORTED: controlled platform restriction"
-
     manager = PluginManager()
     for scanner in (Complete, Broken, ConstructorBroken, CleanupBroken, RequiresConfig, Missing, Skipped, Unsupported):
         manager.register(scanner)
@@ -260,15 +269,16 @@ def test_empty_results_are_unknown_and_warn_against_clean_security_claim():
     assert result.consolidated.successful_scanner_count == 0
 
 
+class CliScanner(BaseScanner):
+    name = "cli-test"
+    supported_target_types = {"network"}
+    declared_behavior = DeclaredBehavior(network=False)
+    def run_scan(self):
+        return ToolExecution(self.name, ExecutionStatus.COMPLETED, findings=[finding("CLI finding", "Controlled CLI evidence.", self.name, {"host": self.target.identifier, "port": 443})])
+
+
 def test_cli_json_and_summary_show_consolidated_assessment(monkeypatch, tmp_path, capsys):
     from treatmind_security_engine import cli
-
-    class CliScanner(BaseScanner):
-        name = "cli-test"
-        supported_target_types = {"network"}
-        declared_behavior = DeclaredBehavior(network=False)
-        def run_scan(self):
-            return ToolExecution(self.name, ExecutionStatus.COMPLETED, findings=[finding("CLI finding", "Controlled CLI evidence.", self.name, {"host": self.target.identifier, "port": 443})])
 
     def register_test(manager):
         manager.register(CliScanner)

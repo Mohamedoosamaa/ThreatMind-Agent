@@ -37,7 +37,7 @@ def install(root, python, *expected):
     before = (root / ".env").read_bytes() if (root / ".env").exists() else None
     done = subprocess.run(["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(root / "install_windows.ps1"), "-Yes", "-Python", python], cwd=root, stdin=subprocess.DEVNULL)
     tools = json.loads((root / "reports" / "dependency_status.json").read_text(encoding="utf-8"))["tools"]
-    failed = sorted(item["tool_id"] for item in tools if item["summary"] in ("INSTALLATION_FAILED", "INCOMPATIBLE"))
+    failed = sorted(item["tool_id"] for item in tools if item["summary"] == "INSTALLATION_FAILED")  # "INCOMPATIBLE" was never tried
     print("Exit code:", done.returncode, "| not installed:", failed, "| expected:", sorted(expected))
     assert failed == sorted(expected) and done.returncode == bool(expected)
     assert before in (None, (root / ".env").read_bytes()), "the settings were changed"

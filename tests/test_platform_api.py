@@ -29,6 +29,7 @@ from treatmind_security_engine.agent.runtime import AgentRuntime, AssessmentLife
 from treatmind_security_engine.agent.web_dashboard import create_dashboard_server
 from treatmind_security_engine.engine import SecurityEngine
 from treatmind_security_engine.events.service import EventService
+from treatmind_security_engine.policy import AuditLog, Authorization, OperationRules
 from treatmind_security_engine.policy.engine import ExecutionPolicyConfig
 from treatmind_security_engine.registry.availability import ToolAvailabilityInspector
 from treatmind_security_engine.registry.defaults import platform_safe_execution_operations
@@ -198,10 +199,12 @@ def test_tool_statuses_are_separate_and_counted_from_the_same_data(board):
 
 
 def test_a_tool_is_operational_only_after_a_real_run(tmp_path):
-    with dashboard(tmp_path) as board:
+    needs_approval = asks("log-analysis.analyze_log")  # an approval needs the rules and an audit log, as in the real program
+    rules = OperationRules(AuditLog(tmp_path / "audit.db"), Authorization(actor="test"), entry_point="dashboard") if needs_approval else None
+    with dashboard(tmp_path, rules=rules) as board:
         tool = call(board, "/api/v1/tools/log-analysis")[1]
         assert (tool["installation_status"], tool["readiness_status"], tool["operational_status"]) == ("INSTALLED", "READY", "NEVER_TESTED")
-        assert call(board, "/api/v1/tools/log-analysis/verify", {"approve": True} if asks("log-analysis.analyze_log") else {})[0] == 202
+        assert call(board, "/api/v1/tools/log-analysis/verify", {"approve": True} if needs_approval else {})[0] == 202
         deadline = monotonic() + 60
         while (tool := call(board, "/api/v1/tools/log-analysis")[1])["operational_status"] == "NEVER_TESTED" and monotonic() < deadline:
             sleep(0.2)
