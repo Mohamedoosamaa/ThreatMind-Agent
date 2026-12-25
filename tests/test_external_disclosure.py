@@ -7,10 +7,12 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
 
+from _authorization import LIMITED, asks
 from _sample_targets import sample_targets
 from treatmind_security_engine import AuditLog, Authorization, create_runtime
 from treatmind_security_engine.agent.ai_providers import planner_provider_from_environment
 from treatmind_security_engine.agent.providers import PlanProposal
+from treatmind_security_engine.core.run_guard import Limit
 from treatmind_security_engine.policy.operation_risk import describe_operation, open_questions
 from treatmind_security_engine.targets import NetworkTarget
 
@@ -37,7 +39,8 @@ def test_a_saved_key_is_not_consent(tool, tmp_path, service_settings):
     some = Authorization(consents=[SERVICES[tool]])
     assert SERVICES[tool] not in open_questions(preview, some).get("consent", [])
     everyone = Authorization(standing_consents=names)
-    assert open_questions(describe_operation(tool, operation, target, authorization=everyone), everyone) == {}
+    left = open_questions(describe_operation(tool, operation, target, authorization=everyone), everyone)
+    assert set(left) == (set() if LIMITED else {"approval"})
     own = Authorization(own_services=[SERVICES[tool]])
     assert SERVICES[tool] not in describe_operation(tool, operation, target, authorization=own).missing_consents
 
@@ -60,7 +63,10 @@ def test_a_proxy_is_a_recipient(tmp_path, monkeypatch, service_settings):
     preview = describe_operation("ipwhois", "lookup_address", sample_targets(tmp_path)["ip"])
     assert "proxy.example:3128" in preview.missing_consents
     limits = preview.build_limits(lambda name: ("192.0.2.77",))
-    assert limits.addresses == (("192.0.2.77", 3128),) and ("proxy.example", ("192.0.2.77",)) in limits.names
+    if LIMITED:
+        assert limits.addresses == (("192.0.2.77", 3128),) and ("proxy.example", ("192.0.2.77",)) in limits.names
+    else:
+        assert preview.limit is Limit.ARGUMENTS and limits.addresses == ()
 
 
 # ---------------------------------------------------------------- AI provider, with the vendors' real libraries
@@ -140,7 +146,7 @@ def plan(tmp_path, built, audit, objective="Check the sample host", scope=("192.
     runtime = create_runtime(tmp_path / "r.db", audit=audit, planner_provider=built, local_filesystem_confirmed=True)
     try:
         # The first tools of the registry need no package, so there is always a step to choose from.
-        prepared = runtime.prepare(NetworkTarget("192.0.2.10", "network", list(scope)), objective, "assessment-1", authorization=Authorization(**answers))
+        prepared = runtime.prepare(NetworkTarget("192.0.2.10", "network", list(scope)), objective, "assessment-1", authorization=Authorization(approvals=asks("netaddr.analyze_range"), **answers))
         source, = [item for item in runtime.repository.events("assessment-1") if item.event_type.value == "plan.source"]
         text = json.dumps([item.to_dict() for item in runtime.repository.events("assessment-1")])
         return prepared, source.payload, text
@@ -204,7 +210,8 @@ def test_a_redirect_is_not_followed(name, server, tmp_path, monkeypatch, audit):
 def test_no_audit_no_request(server, tmp_path, monkeypatch):
     pytest.importorskip("netaddr")
     _, source, _ = plan(tmp_path, provider("anthropic", server, monkeypatch), None, consents=["127.0.0.1"])
-    assert server.seen == [] and source["fallback_reason_code"] == "provider_audit_failed"
+    # Without the limit, the only tool needs an approval, which needs a record too. So nothing is left to ask the provider about.
+    assert server.seen == [] and source["fallback_reason_code"] == ("provider_audit_failed" if LIMITED else None)
 
 
 @pytest.mark.parametrize("change", [{"objective": "the value is " + KEY}, {"scope": ("192.0.2.10", "sk-ant-" + "a1b2" * 8)}])

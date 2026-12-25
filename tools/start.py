@@ -93,6 +93,7 @@ def prepare(root: Path = ROOT) -> int:
 
 def dashboard(arguments: list[str], root: Path = ROOT) -> int:
     from treatmind_security_engine.agent.web_dashboard import main
+    sys.argv[0] = "run_dashboard"  # the name in messages about options
     given = {item.partition("=")[0] for item in arguments}
     if not given & {"-h", "--help", "--new-token"}:
         if not os.environ.get(TOKEN):
@@ -134,6 +135,7 @@ def main(argv: list[str] | None = None) -> int:
             return copy_token()
         if command == "treatmind":
             from treatmind_security_engine.cli import main as assess
+            sys.argv[0] = "run_treatmind"
             return assess(arguments or ["--help"])
     except (OSError, ValueError, subprocess.SubprocessError) as exc:
         print(f"Stopped: {exc}", file=sys.stderr)

@@ -10,15 +10,19 @@ from pathlib import Path
 
 import pytest
 
-from _authorization import allowed
+from _authorization import allowed, asks
 from treatmind_security_engine.core.result import ExecutionStatus
 from treatmind_security_engine.engine import SecurityEngine
+from treatmind_security_engine.registry import build_platform_tool_registry
 from treatmind_security_engine.scanners.blue_team import BLUE_TEAM_SCANNERS
 from treatmind_security_engine.scanners.blue_team.base import AdapterError, ServiceClient, load_json_events, service_base_url
 from treatmind_security_engine.scanners.blue_team.intelligence import load_indicator_feed
 from treatmind_security_engine.targets import (ArtifactTarget, CaptureTarget, ConfigTarget, DirectoryTarget, DomainTarget,
                                                HostTarget, IPAddressTarget, LogTarget)
 from treatmind_security_engine.verification import fixtures
+
+
+REGISTRY = build_platform_tool_registry()
 
 
 @pytest.fixture(autouse=True)
@@ -30,8 +34,11 @@ def clean_environment(monkeypatch):
 
 def run(tool, target):
     # The stand-in services run on this machine; sending them a value still needs consent, as for a real service.
+    operations = [f"{tool}.{name}" for name in REGISTRY.get(tool).supported_operation_ids]
     with tempfile.TemporaryDirectory() as directory:
-        result = SecurityEngine().run_assessment(target, scanners=[tool], **allowed(Path(directory), consents=["127.0.0.1"]))
+        grants = allowed(Path(directory), consents=["127.0.0.1"], approvals=asks(*operations))
+        with grants["audit"]:
+            result = SecurityEngine().run_assessment(target, scanners=[tool], **grants)
     assert [item.tool for item in result.executions] == [tool]
     return result.executions[0]
 

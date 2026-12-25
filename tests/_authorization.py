@@ -4,7 +4,18 @@ The operations under test need an approval, a consent or an acknowledged request
 """
 from __future__ import annotations
 
+import sys
+
 from treatmind_security_engine.policy import AuditLog, Authorization
+
+
+# The limit that keeps a tool at its target exists only in the kernel of Linux. Elsewhere TreatMind asks before an operation that it would run without a question on Linux.
+LIMITED = sys.platform == "linux"
+
+
+def asks(*operations: str) -> list[str]:
+    """The approvals that these operations need on this system in addition: none on Linux."""
+    return [] if LIMITED else list(operations)
 
 
 def allowed(directory, **grants):

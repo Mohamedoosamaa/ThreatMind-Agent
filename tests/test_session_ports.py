@@ -110,7 +110,7 @@ def test_the_second_secret_appears_in_no_answer_and_no_stored_event(board):
     for path in (*PAGES, "/app/", "/app/page-key.js", "/api/v1/session", "/api/v1/events", "/api/v1/settings", "/api/v1/overview", "/api/session"):
         status, headers, body = request(board.port, "GET", path, both)
         assert key not in body and not any(key in value for _, value in headers), path
-    stored = b"".join(path.read_bytes() for path in board.platform.database.parent.glob("*.db*"))
+    stored = b"".join(path.read_bytes() for path in board.platform.database.parent.glob("*.db*") if not path.name.endswith("-shm"))  # Windows locks that index; it holds no records
     assert key.encode() not in stored and cookie.partition("=")[2].encode() not in stored
 
 

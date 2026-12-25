@@ -282,6 +282,8 @@ def test_selenium_finds_chrome_outside_the_path_on_windows(monkeypatch, tmp_path
     chrome.parent.mkdir(parents=True)
     chrome.write_text("")
     monkeypatch.setattr(environment.shutil, "which", lambda name: None)
+    for name in ("ProgramFiles", "ProgramFiles(x86)", "LocalAppData"):
+        monkeypatch.delenv(name, raising=False)  # Chrome may really be installed
     assert environment.find_chrome() is None
     monkeypatch.setenv("ProgramFiles", str(tmp_path))
     monkeypatch.setattr(environment, "os", __import__("types").SimpleNamespace(name="nt", environ=environment.os.environ, path=environment.os.path))

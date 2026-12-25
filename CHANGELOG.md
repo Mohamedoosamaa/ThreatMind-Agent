@@ -16,6 +16,11 @@
 ### Fixed
 
 - `tools/setup_windows.ps1` announced missing programs when none was missing.
+- On Windows without `psutil`, a second start of TreatMind recorded a running operation as "outcome unknown".
+- On Windows, connections with an unfinished request kept their threads for up to 10 seconds, so the limit of 64 did not protect the dashboard. Stopping it could take as long.
+- The event log waits up to 15 seconds for other writers. On a slow disk, 5 seconds were not always enough.
+- `bitstring` 5 removed a class that `ropper` and `angr` need. The installer now chooses an older one where no lock file exists.
+- A second installation without a lock file reported that Checkov was "newer" and could not be installed.
 
 ## Keys, sign-in and supply chain
 

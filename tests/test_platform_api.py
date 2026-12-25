@@ -16,6 +16,7 @@ from urllib.parse import urlencode
 
 import pytest
 
+from _authorization import asks
 from _sample_tokens import sample_token
 
 from treatmind_security_engine.agent import platform_api
@@ -200,7 +201,7 @@ def test_a_tool_is_operational_only_after_a_real_run(tmp_path):
     with dashboard(tmp_path) as board:
         tool = call(board, "/api/v1/tools/log-analysis")[1]
         assert (tool["installation_status"], tool["readiness_status"], tool["operational_status"]) == ("INSTALLED", "READY", "NEVER_TESTED")
-        assert call(board, "/api/v1/tools/log-analysis/verify", {})[0] == 202
+        assert call(board, "/api/v1/tools/log-analysis/verify", {"approve": True} if asks("log-analysis.analyze_log") else {})[0] == 202
         deadline = monotonic() + 60
         while (tool := call(board, "/api/v1/tools/log-analysis")[1])["operational_status"] == "NEVER_TESTED" and monotonic() < deadline:
             sleep(0.2)

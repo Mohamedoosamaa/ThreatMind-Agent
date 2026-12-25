@@ -323,9 +323,17 @@ class _DashboardHTTPServer(ThreadingHTTPServer):
     def _drop(self, request) -> None:
         self.unfinished.pop(request, None)
         try:
-            request.shutdown(socket.SHUT_RDWR)  # its thread notices and ends
+            if os.name == "nt":  # there, a thread that waits for data notices only that its connection is closed
+                socket.close(request.detach())
+            else:
+                request.shutdown(socket.SHUT_RDWR)  # its thread notices and ends
         except OSError:
             pass  # closed in the meantime
+
+    def handle_error(self, request, client_address):
+        """A connection that ended early is no error of the dashboard. Everything else is reported by ``_guarded``."""
+        if not isinstance(sys.exc_info()[1], OSError):
+            super().handle_error(request, client_address)
 
     def shutdown_request(self, request):
         with self.auth_lock:
@@ -339,6 +347,8 @@ class _DashboardHTTPServer(ThreadingHTTPServer):
                 self.platform.stop_streams()  # connection threads are joined below, so open streams must end first
             # A client that has sent nothing yet would keep its thread waiting for ever. Answers in progress continue.
             with self.auth_lock:
+                for request in tuple(self.unfinished):
+                    self._drop(request)
                 waiting = tuple(self.open_connections)
             for connection in waiting:
                 try:

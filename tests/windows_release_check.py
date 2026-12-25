@@ -1,7 +1,9 @@
 """Used by the CI job for Windows, not by pytest: starts the installed release with its batch files, signs in, and stops it with Ctrl+C.
 
-    python tests/windows_release_check.py FOLDER_OF_THE_EXTRACTED_RELEASE
+    python tests/windows_release_check.py install FOLDER_OF_THE_EXTRACTED_RELEASE PYTHON_VERSION [TOOL_THAT_CANNOT_BE_INSTALLED ...]
+    python tests/windows_release_check.py start FOLDER_OF_THE_EXTRACTED_RELEASE
 """
+import json
 import re
 import subprocess
 import sys
@@ -30,8 +32,18 @@ def press_ctrl_c(process):
     subprocess.run([sys.executable, "-c", code, str(process.pid)], check=True, timeout=30)
 
 
-def main():
-    root = Path(sys.argv[1]).resolve()
+def install(root, python, *expected):
+    """The result must be exactly the expected one: complete, or without the named tools and with exit code 1."""
+    before = (root / ".env").read_bytes() if (root / ".env").exists() else None
+    done = subprocess.run(["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(root / "install_windows.ps1"), "-Yes", "-Python", python], cwd=root, stdin=subprocess.DEVNULL)
+    tools = json.loads((root / "reports" / "dependency_status.json").read_text(encoding="utf-8"))["tools"]
+    failed = sorted(item["tool_id"] for item in tools if item["summary"] in ("INSTALLATION_FAILED", "INCOMPATIBLE"))
+    print("Exit code:", done.returncode, "| not installed:", failed, "| expected:", sorted(expected))
+    assert failed == sorted(expected) and done.returncode == bool(expected)
+    assert before in (None, (root / ".env").read_bytes()), "the settings were changed"
+
+
+def start(root):
     token = re.search(r"(?m)^TREATMIND_DASHBOARD_TOKEN=(\S+)$", (root / ".env").read_text(encoding="utf-8"))[1]
     rights = subprocess.run(["icacls", str(root / ".env")], capture_output=True, text=True, check=True).stdout
     print(rights)
@@ -62,10 +74,9 @@ def main():
                     time.sleep(0.5)
             status, headers, body = request("GET", "/login")
             assert status == 200 and dict(headers)["X-Frame-Options"] == "DENY"
-            csrf = re.search(r'name="?csrf_token"? value="?([^">\s]+)', body)
-            form = {"token": token, **({"csrf_token": csrf[1]} if csrf else {})}
-            origin = {"Origin": f"http://127.0.0.1:{PORT}", "Content-Type": "application/x-www-form-urlencoded"}
-            assert request("POST", "/login", origin, urlencode({**form, "token": "wrong-token"}))[0] == 401
+            form = {"token": token, "csrf_token": re.search(r'name=csrf_token value="([^"]+)"', body)[1]}
+            origin = {"Cookie": dict(headers)["Set-Cookie"].split(";")[0], "Origin": f"http://127.0.0.1:{PORT}", "Content-Type": "application/x-www-form-urlencoded"}
+            assert request("POST", "/login", origin, urlencode({**form, "token": "wrong-token"}))[0] == 401  # it also gives a new form
             status, headers, _ = request("POST", "/login", origin, urlencode(form))
             assert status == 303, status
             cookie = next(value.split(";")[0] for name, value in headers if name == "Set-Cookie" and value.startswith("treatmind_session="))
@@ -89,4 +100,4 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    {"install": install, "start": start}[sys.argv[1]](Path(sys.argv[2]).resolve(), *sys.argv[3:])

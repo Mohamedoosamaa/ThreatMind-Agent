@@ -383,7 +383,7 @@ def test_a_large_attack_from_many_connections(board, capfd):
         messages = stream.until(lambda item: item[1].get("event_type") == "test.finished")  # the live stream went on
     limited = [item[1] for item in messages if item[1].get("event_type") == "auth.login_limited"]
     assert len(limited) == 1 and limited[0]["payload"]["refused_attempts"] >= 1
-    text = json.dumps(messages) + "".join(path.read_bytes().decode("latin-1") for path in board.value.platform.database.parent.glob("platform.db*"))
+    text = json.dumps(messages) + "".join(path.read_bytes().decode("latin-1") for path in board.value.platform.database.parent.glob("platform.db*") if not path.name.endswith("-shm"))  # Windows locks that index; it holds no records
     text += "".join(capfd.readouterr())
     assert "guess-" not in text and board.token not in text and not any(first[name] in text for name in ("treatmind_browser", "treatmind_session", "page key"))
 
