@@ -142,4 +142,22 @@ TREATMIND_VIRUSTOTAL_API_KEY=
 
 ## Tools on Windows
 
-@@TOOLS@@
+Measured by the CI on Windows Server with Python 3.13 and all packages. 34 of the 62 tools passed a controlled run with sample data. The others:
+
+| Tools | State on Windows |
+|---|---|
+| `lynis`, `mitmproxy`, `pwntools`, `suricata` | TreatMind does not offer them on Windows |
+| `nmap`, `pyshark` | They need [Nmap](https://nmap.org/download.html) or [Wireshark](https://www.wireshark.org/download.html) with TShark. Install them yourself. **Not tested on Windows** |
+| `netifaces` | It needs a C compiler, so it is left out |
+| `checkov` | It is installed, but **its controlled run fails on Windows** (status 2) |
+| `abuseipdb`, `censys`, `elasticsearch`, `misp`, `pyjwt`, `python-jose`, `shodan`, `splunk`, `virustotal` | They need your own key or token. Never tried with a real account |
+| `docker`, `ldap3` | They need a running service. Not tested on Windows |
+| `playwright` | It needs its own browser: `.\.venv\Scripts\playwright.exe install chromium` |
+| `frida`, `ioc-match`, `keystone`, `unicorn` | They need an input from you, see `.env.example` |
+| `dns`, `ipwhois`, `pip-audit`, `whois` | Installed, but not tested on Windows, because the tests contact no outside service |
+| `angr` | Works with Python 3.12 and 3.13. **With Python 3.10 and 3.11, it cannot be installed;** the installer then ends with exit code 1 and names it. Everything else works |
+
+`NOT_VERIFIED` in the list of the check means only that nobody ran the tool on **your** computer yet. You can do that on the page of each tool in the dashboard.
+
+**More questions than on Linux:** the control that keeps a tool at its target exists only in the kernel of Linux. On Windows, TreatMind therefore asks for permission before nearly every operation.
+
