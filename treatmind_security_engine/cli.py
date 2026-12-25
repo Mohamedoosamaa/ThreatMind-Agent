@@ -200,8 +200,9 @@ def main(argv=None):
             print(f"Report written: {report_path}")
         rendered = json.dumps(result.to_dict(), indent=2, default=str)
         if args.output:
-            from pathlib import Path
-            Path(args.output).write_text(rendered, encoding="utf-8")
+            from .core.private_files import open_private
+            with open_private(args.output, encoding="utf-8") as stream:
+                stream.write(rendered)
         if args.summary:
             print(_render_summary(result))
         elif not args.output and not args.report_format:

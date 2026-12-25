@@ -20,6 +20,7 @@ from typing import Any, Mapping
 from uuid import uuid4
 
 from ..core import credentials
+from ..core.private_files import open_private, private_database, private_directory
 
 DATABASE_ENV = "TREATMIND_AUDIT_DATABASE"
 CHECKPOINT_ENV = "TREATMIND_AUDIT_CHECKPOINT_FILE"
@@ -78,7 +79,8 @@ class AuditLog:
         self._pending_ends: list[dict[str, Any]] = []
         self._own = {"process": os.getpid(), "process_started": _process_started(os.getpid())}
         try:
-            self.database.parent.mkdir(parents=True, exist_ok=True)
+            private_directory(self.database.parent)
+            private_database(self.database)
             self._connection = sqlite3.connect(self.database, timeout=10, isolation_level=None, check_same_thread=False)
             self._connection.execute("PRAGMA synchronous=FULL")
             self._connection.executescript(_SCHEMA)
@@ -215,7 +217,7 @@ class AuditLog:
         if self.checkpoint_file is None:
             return
         try:
-            with open(self.checkpoint_file, "a", encoding="utf-8") as stream:
+            with open_private(self.checkpoint_file, "a", encoding="utf-8") as stream:
                 stream.write(json.dumps(self.checkpoint(), sort_keys=True) + "\n")
                 stream.flush()
                 os.fsync(stream.fileno())
@@ -228,7 +230,8 @@ class AuditLog:
         path = Path(output).expanduser()
         if path.exists():
             raise AuditError("The backup file exists already. Choose another name.")
-        path.parent.mkdir(parents=True, exist_ok=True)
+        private_directory(path.parent)
+        private_database(path)
         copy = sqlite3.connect(path, isolation_level=None)
         try:
             copy.executescript(_SCHEMA)

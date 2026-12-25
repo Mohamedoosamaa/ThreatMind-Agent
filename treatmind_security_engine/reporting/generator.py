@@ -13,6 +13,8 @@ from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Any
 from urllib.parse import urlsplit
 
+from ..core.private_files import open_private, private_directory
+
 
 class ReportGenerationError(RuntimeError):
     """Raised when an assessment cannot be safely rendered or written."""
@@ -45,6 +47,12 @@ def _plain(value: Any) -> Any:
     if hasattr(value, "to_dict") and callable(value.to_dict):
         return _plain(value.to_dict())
     return value
+
+
+def _write(destination: Path, content: str | bytes, **options) -> None:
+    """Reports contain findings and addresses, so only the owner can read them, also when an older file is replaced."""
+    with open_private(destination, "wb" if isinstance(content, bytes) else "w", restrict_existing=True, **options) as stream:
+        stream.write(content)
 
 
 def _safe_path(value: str) -> str:
@@ -187,7 +195,7 @@ class ReportGenerator:
             raise ValueError(f"unsupported report format: {format!r}; choose one of {', '.join(self.FORMATS)}")
         try:
             root = Path(output_dir).expanduser()
-            root.mkdir(parents=True, exist_ok=True)
+            private_directory(root)
             root = root.resolve(strict=True)
             data = _report_data(assessment, evidence_references)
             meta = data.get("metadata") or {}
@@ -202,11 +210,11 @@ class ReportGenerator:
                 raise ReportGenerationError("generated report path escaped output directory")
             if kind == "json":
                 content = json.dumps(data, ensure_ascii=False, indent=2, sort_keys=True, default=str) + "\n"
-                destination.write_text(content, encoding="utf-8")
+                _write(destination, content, encoding="utf-8")
             elif kind == "html":
-                destination.write_text(self._html(data), encoding="utf-8")
+                _write(destination, self._html(data), encoding="utf-8")
             elif kind == "csv":
-                destination.write_text(self._csv(data), encoding="utf-8-sig", newline="")
+                _write(destination, self._csv(data), encoding="utf-8-sig", newline="")
             else:
                 self._pdf(data, destination)
             if destination.resolve().parent != root:
@@ -377,4 +385,6 @@ class ReportGenerator:
             canvas.drawRightString(A4[0] - 18 * mm, 12 * mm, f"Page {doc.page}")
             canvas.restoreState()
 
-        SimpleDocTemplate(str(destination), pagesize=A4, rightMargin=18 * mm, leftMargin=18 * mm, topMargin=18 * mm, bottomMargin=20 * mm, title="TreatMind Security Assessment", author="TreatMind Security Engine").build(story, onFirstPage=footer, onLaterPages=footer)
+        content = io.BytesIO()
+        SimpleDocTemplate(content, pagesize=A4, rightMargin=18 * mm, leftMargin=18 * mm, topMargin=18 * mm, bottomMargin=20 * mm, title="TreatMind Security Assessment", author="TreatMind Security Engine").build(story, onFirstPage=footer, onLaterPages=footer)
+        _write(destination, content.getvalue())
