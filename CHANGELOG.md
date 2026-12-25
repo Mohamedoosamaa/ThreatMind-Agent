@@ -16,6 +16,8 @@
 - Characters outside ASCII in a form or header, and a `Content-Length` that is no plain number, ended a request without an answer.
 - Deeply nested JSON was reported as an internal error.
 - Reports cut off the beginning of `http://` and `https://` addresses in descriptions.
+- On Python 3.14, the installer chose `python-nmap` 0.8, which TreatMind cannot import because its module has another name. Versions below
+  0.8 are used. A newer one that is already installed is reported with the way out and is never downgraded.
 
 ## Rules, approvals, audit and installer
 

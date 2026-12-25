@@ -1,13 +1,18 @@
 """The installer with a stand-in for pip. The real installation is tested in CI."""
+import dataclasses
 import json
+import subprocess
+import sys
+from importlib import metadata
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
 from _fake_pip import FakePip, fake_installed
 from test_dependency_compatibility import machine
 from treatmind_security_engine.dependencies import environment, installer, planner
-from treatmind_security_engine.dependencies.environment import MARKER, Environment, Interpreter
+from treatmind_security_engine.dependencies.environment import MARKER, Environment, Interpreter, python_in
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -144,3 +149,56 @@ def test_without_a_lock_file_the_build_tool_comes_first(project):
     project.apply(plan)
     assert "setuptools" in project.calls[0][-1] or "setuptools" in fake_installed(project.root / ".venv")
     assert "--editable" in project.calls[1] and "--require-hashes" not in project.calls[0]
+
+
+# ---------------------------------------------------------------- python-nmap 0.8 renamed its module
+def environment_with(folder, module):
+    """A real, empty environment with one module, so that the import check really starts Python."""
+    subprocess.run([sys.executable, "-m", "venv", "--without-pip", str(folder)], check=True, timeout=60)
+    site = subprocess.run([str(python_in(folder)), "-c", "import sysconfig; print(sysconfig.get_path('purelib'))"],
+                          capture_output=True, text=True, check=True, timeout=60).stdout.strip()
+    Path(site, module).mkdir()
+    Path(site, module, "__init__.py").write_text("class PortScanner: pass\n")
+    return SimpleNamespace(environment=SimpleNamespace(path=folder))
+
+
+@pytest.mark.parametrize("module, works", [("nmap", True), ("python_nmap", False)])
+def test_the_import_check_needs_the_module_that_treatmind_uses(tmp_path, module, works):
+    failed = installer.check_imports(environment_with(tmp_path / "env", module), SimpleNamespace(name="network"), {"python-nmap": "0"})
+    assert failed == {} if works else "No module named 'nmap'" in failed["python-nmap"]
+
+
+def test_the_installed_python_nmap_offers_the_expected_module():
+    nmap = pytest.importorskip("nmap")
+    assert planner.version_key(metadata.version("python-nmap")) < (0, 8) and callable(nmap.PortScanner)
+
+
+def on_python_3_14(project, monkeypatch):
+    look = planner.inspect_environment
+    monkeypatch.setattr(planner, "inspect_environment", lambda path: dataclasses.replace(look(path), python=Interpreter("x", (3, 14, 0))))
+    return planner.make_plan(project.root, ["network"], machine=machine(pythons=((3, 14),)), python="3.14", without_lock=True, check_conflicts=False)
+
+
+def test_on_python_3_14_pip_is_asked_for_a_version_below_the_limit(project, monkeypatch):
+    requested = []
+    real = Path.read_text
+    monkeypatch.setattr(Path, "read_text", lambda self, *args, **options: requested.append(real(self, *args, **options)) or requested[-1])
+    states = project.apply(on_python_3_14(project, monkeypatch))
+    assert any("python-nmap>=0.7.1,<0.8\n" in text for text in requested)
+    assert states["main"]["groups"]["network"]["status"] == "installed"
+
+
+def test_an_installed_version_above_the_limit_is_reported_and_never_downgraded(project, monkeypatch):
+    project.apply(on_python_3_14(project, monkeypatch))
+    store = project.root / ".venv" / "fake-packages.json"
+    store.write_text(json.dumps({**fake_installed(store.parent), "python-nmap": "0.8.3", "scapy": "2.0"}))
+    problem = "It is installed but cannot be imported. ModuleNotFoundError: No module named 'nmap'"
+    monkeypatch.setattr(installer, "check_imports", lambda plan, group, present: {"python-nmap": problem} if group.name == "network" else {})
+    project.calls.clear()
+    plan = on_python_3_14(project, monkeypatch)
+    assert "python-nmap 0.8.3: left out. Version 0.8.3 is installed, and TreatMind needs one below 0.8." in planner.render(plan)
+    group = project.apply(plan)["main"]["groups"]["network"]
+    after = fake_installed(store.parent)
+    assert after["python-nmap"] == "0.8.3" and after["scapy"] == "2.5"  # the rest of the group is still brought up to date
+    assert group["status"] != "installed" and group["left_out"]["python-nmap"].startswith("Version 0.8.3 is installed")
+    assert group["failed"]["python-nmap"].startswith("Version 0.8.3 is installed") and group["failed"]["python-nmap"].endswith(problem)
