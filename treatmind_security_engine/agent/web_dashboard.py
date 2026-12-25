@@ -626,7 +626,8 @@ def create_dashboard_server(database: str | Path, *, host: str = "127.0.0.1", po
 
     class Handler(BaseHTTPRequestHandler):
         server_version = "TreatMindLocalDashboard/1"
-        _answer_started = False
+        _answer_started = _body_read = False
+        command = None
         timeout = _DashboardHTTPServer.request_seconds  # for each single read or write
 
         def parse_request(self) -> bool:
@@ -635,7 +636,20 @@ def create_dashboard_server(database: str | Path, *, host: str = "127.0.0.1", po
                 self.server.request_complete(self.connection)
             return complete
 
+        def finish(self) -> None:
+            """Read what a refused request still sends. Otherwise the connection is aborted, and the client may lose the answer, above all on Windows."""
+            if self.command == "POST" and not self._body_read:
+                length = _length(self.headers.get("Content-Length", ""), 65536) if getattr(self, "headers", None) is not None else None
+                try:
+                    if length:
+                        self.connection.settimeout(2.0)  # it still counts as unfinished, so the limits for those apply
+                        self.rfile.read(length)
+                except (OSError, ValueError):
+                    pass
+            super().finish()
+
         def _body(self, length: int) -> bytes:
+            self._body_read = True
             body = self.rfile.read(length)
             self.server.request_complete(self.connection)
             return body

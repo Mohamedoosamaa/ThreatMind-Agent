@@ -18,6 +18,7 @@
 - `tools/setup_windows.ps1` announced missing programs when none was missing.
 - On Windows without `psutil`, a second start of TreatMind recorded a running operation as "outcome unknown".
 - On Windows, connections with an unfinished request kept their threads for up to 10 seconds, so the limit of 64 did not protect the dashboard. Stopping it could take as long.
+- The dashboard closed the connection of a refused request before all of it had arrived. The client could lose the answer, above all on Windows.
 - The event log waits up to 15 seconds for other writers. On a slow disk, 5 seconds were not always enough.
 - `bitstring` 5 removed a class that `ropper` needs. The installer now chooses an older one where no lock file exists. `angr` still cannot be installed with Python 3.10 and 3.11 on Windows.
 - A second installation without a lock file reported that Checkov was "newer" and could not be installed.

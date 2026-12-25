@@ -1,7 +1,9 @@
 """Another local program can receive the session cookie, because browsers ignore the port. The cookie alone must open nothing."""
 import json
 import re
+import socket
 import threading
+import time
 from http.client import HTTPConnection
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlencode
@@ -90,6 +92,24 @@ def test_the_cookie_alone_changes_nothing(board):
     assert request(board.port, "GET", "/api/v1/session", both)[0] == 200  # still signed in
     assert request(board.port, "POST", "/logout", {"Cookie": cookie, **form}, urlencode({"csrf_token": csrf}))[0] == 303  # the form of the console
     assert request(board.port, "GET", "/api/v1/session", both)[0] == 401
+
+
+def test_a_refusal_arrives_although_the_content_of_the_request_comes_later(board):
+    """Found on Windows: the dashboard closed the connection with unread content, and the client got an abort instead of the answer."""
+    connection = socket.create_connection(("127.0.0.1", board.port), timeout=10)
+    try:
+        connection.sendall(f"POST /api/v1/assessments HTTP/1.1\r\nHost: 127.0.0.1:{board.port}\r\nContent-Type: application/json\r\nContent-Length: 2000\r\n\r\n".encode())
+        time.sleep(0.3)
+        connection.sendall(b"x" * 1000)
+        time.sleep(0.1)
+        connection.sendall(b"x" * 1000)
+        time.sleep(0.1)
+        answer = b""
+        while part := connection.recv(4096):
+            answer += part
+    finally:
+        connection.close()
+    assert answer.startswith(b"HTTP/1.0 401 ") and answer.endswith(b"\r\n\r\n")
 
 
 def test_the_secrets_of_two_sessions_do_not_fit_together(board):
