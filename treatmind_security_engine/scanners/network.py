@@ -618,7 +618,7 @@ def _severity(cvss, risk_factor):
     """From the published CVSS score, else from the script. Without either it is medium, and the evidence says so."""
     if cvss is not None:
         score = cvss[0]
-        level = Severity.CRITICAL if score >= 9 else Severity.HIGH if score >= 7 else Severity.MEDIUM if score >= 4 else Severity.LOW
+        level = Severity.CRITICAL if score >= 9 and cvss[1] != "2.0" else Severity.HIGH if score >= 7 else Severity.MEDIUM if score >= 4 else Severity.LOW
         return level, f"CVSS {cvss[1]} base score {score} of the NVD"
     stated = {"critical": Severity.CRITICAL, "high": Severity.HIGH, "medium": Severity.MEDIUM, "low": Severity.LOW}.get((risk_factor or "").split(" ")[0].casefold())
     return (stated, "Risk factor of the Nmap script") if stated else (Severity.MEDIUM, "Not published by the script or checked by TreatMind, so medium is assumed")

@@ -145,6 +145,13 @@ def test_cvss_values_appear_only_where_they_are_documented():
     assert all(re.fullmatch(r"CVE-\d{4}-\d{4,7}", item.cve) for item in KNOWN_VERSIONS)
 
 
+def test_every_known_version_and_every_named_cve_has_a_rating():
+    assert {item.cve for item in KNOWN_VERSIONS} <= set(WEAKNESSES) and all(item.cvss for item in WEAKNESSES.values())
+    from treatmind_security_engine.scanners.network import _severity
+    # Version 2 of CVSS has no level "critical", so 10.0 there is high.
+    assert _severity((10.0, "2.0", ""), None)[0].value.lower() == "high" and _severity((9.8, "3.1", ""), None)[0].value.lower() == "critical"
+
+
 def test_several_cves_in_the_references_are_not_guessed_from():
     table = ('<nmaprun><host><address addr="192.0.2.10" addrtype="ipv4"/><hostscript><script id="x" output="y"><table key="N"><elem key="title">T</elem><elem key="state">VULNERABLE</elem>'
              '<table key="refs"><elem>https://a/CVE-2020-1111</elem>{}</table></table></script></hostscript></host></nmaprun>')

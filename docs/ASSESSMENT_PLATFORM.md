@@ -33,7 +33,7 @@ A target ends as *Completed*, *Partly completed* (it failed, but at least one to
 | Strong indication | An active check points to it, but other causes are possible |
 | Confirmed vulnerability | An active check saw the weakness itself |
 
-A CVE appears only if the check names it. A CVSS score appears only for CVEs whose value was read from the National Vulnerability Database; otherwise it is left out, not estimated.
+A CVE appears only if the check names it. All 15 CVEs that TreatMind knows have the rating of the National Vulnerability Database, read on 27 December 2026: version 3 of CVSS, or version 2 where NIST gives no other. The report names the version. For any other CVE that a check reports, the score is left out, not estimated.
 
 **Confidence** says how sure a finding is, not how serious. The page and the report show every step:
 `confidence of the tool x (0.4 + 0.6 x quality of the evidence) x origin x completion`. The origin is 1.0 for a real answer of the target, 0.9 for local data and for outside services, 0.75 if it is unknown and 0.6 if it is

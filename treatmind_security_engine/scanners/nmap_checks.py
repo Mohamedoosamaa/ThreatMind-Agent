@@ -7,7 +7,8 @@ that exploit, guess passwords, disturb a service or ask an outside service.
 ``KNOWN_VERSIONS`` holds a few versions whose weakness is documented. A version is read from the banner of a service, which
 can be wrong or patched without a new number. So a match is only a *potential* vulnerability, never a confirmed one.
 
-A CVSS value stands here only if it was read from the National Vulnerability Database (NVD); otherwise it is left out.
+CVSS values and CWE numbers were read from the National Vulnerability Database (NVD) on 27 December 2026. Only the rating of the NVD
+itself is used: version 3, or version 2 where it has given no other. Where it names no CWE, none stands here.
 """
 from __future__ import annotations
 
@@ -75,6 +76,17 @@ KNOWN_VERSIONS = (
 )
 
 WEAKNESSES: dict[str, Weakness] = {
+    "CVE-2014-0160": Weakness("CWE-125", (7.5, "3.1", "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:N/A:N")),
+    "CVE-2017-15361": Weakness(None, (5.9, "3.0", "CVSS:3.0/AV:N/AC:H/PR:N/UI:N/S:U/C:H/I:N/A:N")),
+    "CVE-2017-0143": Weakness(None, (8.8, "3.1", "CVSS:3.1/AV:N/AC:L/PR:L/UI:N/S:U/C:H/I:H/A:H")),
+    "CVE-2015-1635": Weakness("CWE-94", (10.0, "2.0", "AV:N/AC:L/Au:N/C:C/I:C/A:C")),
+    "CVE-2011-3192": Weakness("CWE-400", (7.8, "2.0", "AV:N/AC:L/Au:N/C:N/I:N/A:C")),
+    "CVE-2010-0738": Weakness(None, (5.3, "3.1", "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:L/A:N")),
+    "CVE-2006-2369": Weakness("CWE-287", (7.5, "2.0", "AV:N/AC:L/Au:N/C:P/I:P/A:P")),
+    "CVE-2021-41773": Weakness("CWE-22", (9.8, "3.1", "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H")),
+    "CVE-2021-42013": Weakness("CWE-22", (9.8, "3.1", "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H")),
+    "CVE-2015-3306": Weakness("CWE-284", (10.0, "2.0", "AV:N/AC:L/Au:N/C:C/I:C/A:C")),
+    "CVE-2010-2075": Weakness("CWE-20", (7.5, "2.0", "AV:N/AC:L/Au:N/C:P/I:P/A:P")),
     "CVE-2014-3566": Weakness("CWE-310", (3.4, "3.1", "CVSS:3.1/AV:N/AC:H/PR:N/UI:R/S:C/C:L/I:N/A:N")),
     "CVE-2015-4000": Weakness("CWE-310", (3.7, "3.0", "CVSS:3.0/AV:N/AC:H/PR:N/UI:N/S:U/C:N/I:L/A:N")),
     "CVE-2014-0224": Weakness("CWE-326", (7.4, "3.1", "CVSS:3.1/AV:N/AC:H/PR:N/UI:N/S:U/C:H/I:H/A:N")),
