@@ -84,6 +84,7 @@ def test_dashboard_and_all_reports_show_the_same_coverage(tmp_path):
         for kind in ("json", "html", "csv"):
             assert call(board, base, {"format": kind})[0] == 201
         data = call(board, base + "/json")[1]
+        assert str(tmp_path) not in json.dumps(data) and str(tmp_path).replace("\\", "\\\\") not in json.dumps(data)
         assert {key: value for key, value in data["coverage"].items() if key in shown} == shown and data["status"]["coverage_complete"] is shown["complete"] is False
         html, table = call(board, base + "/html")[1].decode(), call(board, base + "/csv")[1].decode("utf-8-sig")
         assert '<th scope="row">Coverage complete</th><td>No</td>' in html and f'<th scope="row">Successful</th><td>{shown["successful"]}</td>' in html

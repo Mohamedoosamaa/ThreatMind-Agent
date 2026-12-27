@@ -76,7 +76,16 @@ def _sanitize(value: Any, key: str = "") -> Any:
     if _SECRET_KEY.search(key) or _RAW_BODY_KEY.search(key):
         return "[REDACTED]" if value not in (None, "", [], {}) else value
     if isinstance(value, dict):
-        return {str(k): _sanitize(v, str(k)) for k, v in value.items()}
+        cleaned = {}
+        for name, item in value.items():
+            # A path can also be the name of an entry, such as the risk of a file. Two files of the same name stay two entries.
+            shown = wanted = _sanitize(str(name))
+            number = 1
+            while shown in cleaned:
+                number += 1
+                shown = f"{wanted} ({number})"
+            cleaned[shown] = _sanitize(item, str(name))
+        return cleaned
     if isinstance(value, (list, tuple)):
         return [_sanitize(item, key) for item in value]
     if isinstance(value, str):

@@ -59,6 +59,7 @@ def test_known_weaknesses_are_found_and_proven(tmp_path):
     commands = [message.text for _, message in monitor.heard if message.kind == "command"]
     assert len(commands) == len(result.details["commands"]) == 2 and all(entry["arguments"].split(" --host-timeout")[0] in shown for entry, shown in zip(result.details["commands"], commands))
     assert len(result.raw_evidence) == 2
+    assert all("-oX ./result.xml" in shown for shown in commands)  # no temporary folder, and so no user name
 
 
 def test_correct_services_give_no_weakness(tmp_path):

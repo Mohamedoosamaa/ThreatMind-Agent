@@ -113,6 +113,14 @@ def test_private_windows_paths_in_prose_are_still_removed(before, path):
     assert "alice" not in _sanitize({"note": "x " + before + path})["note"]
 
 
+@pytest.mark.parametrize("folder", ["/home/alice/evidence/", "C:\\Users\\alice\\evidence\\"])
+def test_paths_as_names_of_entries_are_shortened_too(folder):
+    from treatmind_security_engine.reporting.generator import _sanitize
+    value = {"asset_risks": {folder + "auth.log": {"risk_score": 1}, folder + "old/" + "auth.log": {"risk_score": 2}, "192.0.2.8": {"risk_score": 3}}, "password": "x"}
+    shown = _sanitize(value)
+    assert shown["asset_risks"] == {"auth.log": {"risk_score": 1}, "auth.log (2)": {"risk_score": 2}, "192.0.2.8": {"risk_score": 3}} and shown["password"] == "[REDACTED]"
+
+
 def test_product_identifiers_are_no_windows_paths():
     from treatmind_security_engine.reporting.generator import _sanitize
     value = {"cpe": ["cpe:/a:vsftpd:vsftpd:2.3.4", "cpe:/o:linux:linux_kernel"], "note": "It is cpe:/a:apache:http_server:2.2.8."}

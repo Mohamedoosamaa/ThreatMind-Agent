@@ -241,9 +241,9 @@ class NmapScanner(NetworkScanner):
         with tempfile.TemporaryDirectory(prefix="treatmind-nmap-") as folder:
             report = os.path.join(folder, "result.xml")
             # -v and --stats-every change only what Nmap prints while it runs.
-            command = [shutil.which("nmap") or "nmap", *shlex.split(arguments), "-v", "--stats-every", "10s", "-oX", report, *targets.split()]
+            command = [shutil.which("nmap") or "nmap", *shlex.split(arguments), "-v", "--stats-every", "10s", "-oX", "./result.xml", *targets.split()]  # in ``folder``, so the command names no folder of this computer
             try:
-                done = run_program(command, timeout=seconds, env=for_program_of(self))
+                done = run_program(command, timeout=seconds, env=for_program_of(self), cwd=folder)
             except subprocess.TimeoutExpired as exc:
                 raise _limit_reached(limits) from exc
             try:
