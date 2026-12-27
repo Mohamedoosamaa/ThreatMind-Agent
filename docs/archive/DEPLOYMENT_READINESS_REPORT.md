@@ -31,7 +31,7 @@ reset, revert, or overwrite was used.
 
 ## Packaging and missing console wrappers
 
-The source manifest [pyproject.toml](../pyproject.toml) declares these scripts:
+The source manifest [pyproject.toml](../../pyproject.toml) declares these scripts:
 
 | Command | Source entry point |
 | --- | --- |

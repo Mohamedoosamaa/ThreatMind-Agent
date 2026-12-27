@@ -1,5 +1,6 @@
 import pytest
 
+from _authorization import allowed, asks
 from treatmind_security_engine.core import BaseScanner, ExecutionStatus, Finding, PluginManager, SecurityOrchestrator, Severity, ToolExecution
 from treatmind_security_engine.policy import DeclaredBehavior
 from treatmind_security_engine.targets import NetworkTarget, WebTarget
@@ -29,10 +30,10 @@ def test_web_target_validates_url_and_host_scope():
     with pytest.raises(ValueError): WebTarget("https://other.test", "web", ["example.test"]).validate()
 
 
-def test_plugin_registration_and_orchestrator_execution():
+def test_plugin_registration_and_orchestrator_execution(tmp_path):
     manager = PluginManager(); manager.register(ExampleScanner)
     target = NetworkTarget("10.0.0.2", "network", ["10.0.0.0/24"])
-    result = SecurityOrchestrator(manager).assess(target)
+    result = SecurityOrchestrator(manager, **allowed(tmp_path, approvals=asks("example.run"))).assess(target)
     assert manager.names() == ("example",)
     assert result.executions[0].status is ExecutionStatus.COMPLETED
     assert len(result.findings) == 1

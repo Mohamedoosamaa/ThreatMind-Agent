@@ -13,7 +13,7 @@ Everything between "erro" and "PHASE 15" is gone, including the end of section 8
 repository, its history and the connected Google Drive were searched, and no copy was found. Nothing in this work was built for
 these phases, because their content is unknown.
 
-`PHASE_PROGRESS.md` and the files `PHASE10` to `PHASE14` in this folder also use the numbers 9 to 14. They belong to an earlier
+`archive/PHASE_PROGRESS.md` and the files `PHASE10` to `PHASE14` in this folder also use the numbers 9 to 14. They belong to an earlier
 plan with a different numbering and are **not** the missing phases.
 
 | Phase | Status |
@@ -78,7 +78,4 @@ testing, and documentation. The work already done in those areas may need change
 ## Waiting for a decision by the owner
 
 - The text of Phases 9 to 14, and the Master Documentation if it exists.
-- Merging the pull request.
-- Deleting three outdated files that nothing uses: `treatmind_security_engine/agent/frontend/app`,
-  `treatmind_security_engine/agent/frontend/styles` and `tests/test_agent_web_dashboard` (none has a file extension).
 - Adding a licence.

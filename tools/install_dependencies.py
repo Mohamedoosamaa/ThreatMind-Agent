@@ -61,7 +61,7 @@ def missing_programs(groups, system: str) -> list[str]:
 
 def status(environment: Path, options) -> dict:
     """Ask the environment's own Python, because packages are visible only there."""
-    done = run([str(python_in(environment)), "-m", "treatmind_security_engine.dependencies.report", "--json"], timeout=300, cwd=ROOT)
+    done = run([str(python_in(environment)), "-m", "treatmind_security_engine.dependencies.report", "--json"], timeout=300, cwd=ROOT, treatmind=True)
     if done.returncode:
         raise RuntimeError("The status could not be read: " + (done.stderr.strip().splitlines() or ["no output"])[-1][:300])
     value = json.loads(done.stdout.splitlines()[-1])

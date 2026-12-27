@@ -22,6 +22,7 @@ from urllib.parse import parse_qs, quote, unquote, urlencode, urlsplit
 from ..events.models import AgentEvent, EventSeverity, EventType
 from ..policy.engine import ExecutionPolicyConfig
 from ..registry.capabilities import CapabilityService
+from .sign_in import SignInGuard, mistyped, new_token, validate_token
 from .dashboard_control import RuntimeDashboardController
 from .evidence import EvidenceRecord, EvidenceReference
 from .runtime import (SCHEMA_VERSION, AssessmentHistoryCursor, AssessmentPage, AssessmentRecord, AssessmentState,
@@ -220,8 +221,17 @@ _FRONTEND_ASSETS = {
     "icon.svg": ("image/svg+xml", "icon.svg"),
     **{name: ("text/javascript; charset=utf-8", name) for name in (
         "app.js", "core.js", "charts.js", "live.js", "pages-overview.js", "pages-tools.js", "pages-assessments.js",
-        "pages-results.js", "pages-events.js", "pages-system.js", "preview.js")},
+        "pages-results.js", "pages-events.js", "preview.js", "page-key.js", "basic.js")},
 }
+
+# Browsers send a cookie to every port of this machine, so another local program can receive the session cookie. No setting
+# of a cookie prevents that. The storage of a page is separate for each port. So the console keeps a second secret there and
+# sends it in this header, and the cookie alone opens nothing but the files of the console, which contain no data.
+PAGE_KEY_HEADER = "X-TreatMind-Page"
+# What a server-rendered page gives to a browser that did not send the header: no data, only the program that fetches the page.
+_PAGE_WITHOUT_DATA = (b"<!doctype html><html lang=en><head><meta charset=utf-8><meta name=viewport content=\"width=device-width,initial-scale=1\">"
+                      b"<title>TreatMind</title><script type=module src=\"/app/basic.js\"></script></head><body><p>Loading\xe2\x80\xa6</p>"
+                      b"<noscript>This page needs JavaScript. Programs can use the API with the dashboard token.</noscript></body></html>")
 
 
 # Sent with every answer, also with errors and live streams. No HSTS: the dashboard is plain HTTP on this machine.
@@ -230,6 +240,7 @@ SECURITY_HEADERS = (
     ("X-Content-Type-Options", "nosniff"),
     ("Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; "
                                 "img-src 'self' data:; form-action 'self'; base-uri 'none'; frame-ancestors 'none'"),
+    ("X-Frame-Options", "DENY"),  # the same as "frame-ancestors", for programs that do not know it
     ("Referrer-Policy", "no-referrer"),
     ("Permissions-Policy", "camera=(), microphone=(), geolocation=(), payment=(), usb=()"),
     ("Cross-Origin-Opener-Policy", "same-origin"),
@@ -259,11 +270,11 @@ def _json_object(raw: bytes) -> Any:
 class _DashboardHTTPServer(ThreadingHTTPServer):
     daemon_threads = False
     block_on_close = True
-    request_queue_size = 16
+    request_queue_size = 128  # with a short queue, a burst of connections makes the next one wait for seconds
     session_lifetime_seconds = 8 * 60 * 60
-    login_challenge_lifetime_seconds = 5 * 60
     maximum_sessions = 256
-    maximum_login_challenges = 1024
+    request_seconds = 10.0           # for a complete request, headers and body
+    maximum_unfinished_requests = 64
     maximum_event_streams = 16
 
     def __init__(self, address, handler, reader: SQLiteAssessmentReader,
@@ -278,24 +289,56 @@ class _DashboardHTTPServer(ThreadingHTTPServer):
         self.event_stream_slots = BoundedSemaphore(self.maximum_event_streams)
         self.live_streams = 0
         self.open_connections = set()
+        self.unfinished: dict[Any, float] = {}  # connections whose request is not complete yet, oldest first
+        self.guard: SignInGuard | None = None
         self.stream_slots = BoundedSemaphore(8)
         self.controller = controller
         self.capability_service = capability_service
         self.auth_lock = RLock()
         self.sessions: dict[str, dict[str, Any]] = {}
-        self.login_challenges: dict[str, dict[str, Any]] = {}
         super().__init__(address, handler)
         if platform is not None:
             platform.attach_server(self)
 
     def process_request(self, request, client_address):
         with self.auth_lock:
+            if len(self.unfinished) >= self.maximum_unfinished_requests:
+                self._drop(next(iter(self.unfinished)))
             self.open_connections.add(request)
+            self.unfinished[request] = time.monotonic()
         super().process_request(request, client_address)
+
+    def request_complete(self, request) -> None:
+        with self.auth_lock:
+            self.unfinished.pop(request, None)
+
+    def service_actions(self):
+        """Called about twice a second. A client that sends its request too slowly loses its connection."""
+        super().service_actions()
+        with self.auth_lock:
+            limit = time.monotonic() - self.request_seconds
+            for request in [item for item, started in self.unfinished.items() if started <= limit]:
+                self._drop(request)
+
+    def _drop(self, request) -> None:
+        self.unfinished.pop(request, None)
+        try:
+            if os.name == "nt":  # there, a thread that waits for data notices only that its connection is closed
+                socket.close(request.detach())
+            else:
+                request.shutdown(socket.SHUT_RDWR)  # its thread notices and ends
+        except OSError:
+            pass  # closed in the meantime
+
+    def handle_error(self, request, client_address):
+        """A connection that ended early is no error of the dashboard. Everything else is reported by ``_guarded``."""
+        if not isinstance(sys.exc_info()[1], OSError):
+            super().handle_error(request, client_address)
 
     def shutdown_request(self, request):
         with self.auth_lock:
             self.open_connections.discard(request)
+            self.unfinished.pop(request, None)
         super().shutdown_request(request)
 
     def server_close(self):
@@ -304,6 +347,8 @@ class _DashboardHTTPServer(ThreadingHTTPServer):
                 self.platform.stop_streams()  # connection threads are joined below, so open streams must end first
             # A client that has sent nothing yet would keep its thread waiting for ever. Answers in progress continue.
             with self.auth_lock:
+                for request in tuple(self.unfinished):
+                    self._drop(request)
                 waiting = tuple(self.open_connections)
             for connection in waiting:
                 try:
@@ -369,8 +414,11 @@ def _page(title: str, content: str, *, csrf_token: str | None = None) -> str:
             "</h1><span class=muted>Local dashboard</span></header>" + content + "</main></div></body></html>")
 
 
-def _login_page(csrf_token: str, *, invalid: bool = False) -> str:
+def _login_page(csrf_token: str, *, invalid: bool = False, wait: int = 0) -> str:
     error = "<p class=error role=alert>Login failed. Check the token and try again.</p>" if invalid else ""
+    if wait:
+        error = ("<p class=error role=alert>Too many wrong sign-ins. Try again in " + str(wait) + " seconds. "
+                 "Browsers that signed in here before have a limit of their own.</p>")
     return ("<!doctype html><html lang=en><head><meta charset=utf-8>"
             "<meta name=viewport content=\"width=device-width,initial-scale=1\">"
             "<title>TreatMind Dashboard Login</title><style>" + _STYLE + "</style></head><body>"
@@ -558,9 +606,7 @@ def create_dashboard_server(database: str | Path, *, host: str = "127.0.0.1", po
         raise ValueError("web dashboard may bind only to loopback")
     if isinstance(port, bool) or not isinstance(port, int) or not 0 <= port <= 65535:
         raise ValueError("port must be an integer between 0 and 65535")
-    if (not isinstance(access_token, str) or not 32 <= len(access_token) <= 256 or
-            not access_token.isascii()):
-        raise ValueError("access_token must be configured as 32-256 ASCII characters")
+    validate_token(access_token)
     if control_service is not None and not isinstance(control_service, RuntimeDashboardController):
         raise TypeError("control_service must be a RuntimeDashboardController or None")
     if capability_service is not None and not isinstance(capability_service, CapabilityService):
@@ -580,7 +626,33 @@ def create_dashboard_server(database: str | Path, *, host: str = "127.0.0.1", po
 
     class Handler(BaseHTTPRequestHandler):
         server_version = "TreatMindLocalDashboard/1"
-        _answer_started = False
+        _answer_started = _body_read = False
+        command = None
+        timeout = _DashboardHTTPServer.request_seconds  # for each single read or write
+
+        def parse_request(self) -> bool:
+            complete = super().parse_request()
+            if self.command != "POST":
+                self.server.request_complete(self.connection)
+            return complete
+
+        def finish(self) -> None:
+            """Read what a refused request still sends. Otherwise the connection is aborted, and the client may lose the answer, above all on Windows."""
+            if self.command == "POST" and not self._body_read:
+                length = _length(self.headers.get("Content-Length", ""), 65536) if getattr(self, "headers", None) is not None else None
+                try:
+                    if length:
+                        self.connection.settimeout(2.0)  # it still counts as unfinished, so the limits for those apply
+                        self.rfile.read(length)
+                except (OSError, ValueError):
+                    pass
+            super().finish()
+
+        def _body(self, length: int) -> bytes:
+            self._body_read = True
+            body = self.rfile.read(length)
+            self.server.request_complete(self.connection)
+            return body
 
         def version_string(self) -> str:
             return self.server_version  # without the Python version
@@ -609,7 +681,7 @@ def create_dashboard_server(database: str | Path, *, host: str = "127.0.0.1", po
                 return
             try:
                 action()
-            except (BrokenPipeError, ConnectionResetError):
+            except (BrokenPipeError, ConnectionResetError, TimeoutError):
                 self.close_connection = True
             except Exception as exc:
                 self.close_connection = True
@@ -672,9 +744,9 @@ def create_dashboard_server(database: str | Path, *, host: str = "127.0.0.1", po
                     return False
             return True
 
-        def _unauthorized(self) -> None:
+        def _unauthorized(self, *, redirect: bool = True) -> None:
             path = urlsplit(self.path).path
-            if self.command == "GET" and not path.startswith("/api/") and path != "/login":
+            if redirect and self.command == "GET" and not path.startswith("/api/") and path != "/login":
                 self._send(303, b"", "text/plain; charset=utf-8", (("Location", "/login"),))
                 return
             self.send_response(401)
@@ -685,11 +757,18 @@ def create_dashboard_server(database: str | Path, *, host: str = "127.0.0.1", po
         def _authorized(self) -> bool:
             self._auth_kind = None
             self._auth_session = None
-            if not self._host_origin_valid():
+            sign_out = self.command == "POST" and urlsplit(self.path).path == "/logout"
+            if not self._host_origin_valid(allow_null_origin=sign_out):  # ``_logout`` looks at "null" more closely
                 return False
             supplied = self.headers.get("Authorization", "")
             if supplied:
-                if not hmac.compare_digest(supplied.encode("utf-8"), ("Bearer " + access_token).encode("ascii")):
+                accepted, wait = self.server.guard.program(supplied[len("Bearer "):] if supplied.startswith("Bearer ") else "")
+                if wait:
+                    self._refused_for(wait)
+                    self._send(429, b'{"error":"Too many wrong sign-ins. Try again later."}', "application/json; charset=utf-8",
+                               (("Retry-After", str(wait)),))
+                    return False
+                if not accepted:
                     self._unauthorized()
                     return False
                 self._auth_kind = "bearer"
@@ -701,48 +780,56 @@ def create_dashboard_server(database: str | Path, *, host: str = "127.0.0.1", po
                     if session is not None and session["expires_at"] <= time.monotonic():
                         self.server.sessions.pop(session_id, None)
                         session = None
-                if session is not None:
+                if session is not None and self._from_the_console(session):
                     self._auth_kind = "session"
                     self._auth_session = session
                     return True
+                if session is not None:
+                    return False  # answered already
             self._unauthorized()
             return False
 
-        def _new_login_challenge(self, *, invalid: bool = False) -> None:
-            now = time.monotonic()
-            nonce = secrets.token_urlsafe(24)
-            csrf = secrets.token_urlsafe(32)
-            with self.server.auth_lock:
-                self.server.login_challenges = {
-                    key: value for key, value in self.server.login_challenges.items()
-                    if value["expires_at"] > now
-                }
-                if len(self.server.login_challenges) >= self.server.maximum_login_challenges:
-                    self._json(503, {"error": "login is temporarily unavailable"})
-                    return
-                self.server.login_challenges[nonce] = {
-                    "csrf_token": csrf,
-                    "expires_at": now + self.server.login_challenge_lifetime_seconds,
-                }
-            cookie = (f"treatmind_login={nonce}; HttpOnly; SameSite=Lax; Path=/; "
-                      f"Max-Age={self.server.login_challenge_lifetime_seconds}")
-            status = 401 if invalid else 200
-            self._send(status, _login_page(csrf, invalid=invalid).encode("utf-8"),
-                       "text/html; charset=utf-8", (("Set-Cookie", cookie),))
+        def _from_the_console(self, session: dict[str, Any]) -> bool:
+            """Whether the request may use the session. The cookie alone is not enough: other local programs can have it too."""
+            path, supplied = urlsplit(self.path).path, self.headers.get(PAGE_KEY_HEADER)
+            if supplied is not None:
+                if _same(supplied, session["page_key"]):
+                    return True
+            elif self.command == "GET" and (path == "/app" or path.startswith("/app/")) or self.command == "POST" and path == "/logout":
+                return True  # files without data, and a form that needs the CSRF value, which the cookie alone cannot read
+            elif self.command == "GET" and (path in {"/", "/capabilities"} or path.startswith("/assessment/")):
+                self._send(200, _PAGE_WITHOUT_DATA, "text/html; charset=utf-8")
+                return False
+            self._unauthorized(redirect=False)
+            return False
+
+        def _refused_for(self, wait: int) -> None:
+            count = self.server.guard.report()
+            if count:
+                self._report("auth.login_limited", "REJECTED", EventSeverity.WARNING, refused_attempts=count, wait_seconds=wait)
+
+        def _login_form(self, status: int = 200, *, wait: int = 0) -> None:
+            nonce, csrf = self.server.guard.form_ticket()
+            cookie = f"treatmind_login={nonce}; HttpOnly; SameSite=Lax; Path=/; Max-Age={self.server.guard.FORM_SECONDS}"
+            self._send(status, _login_page(csrf, invalid=status == 401, wait=wait).encode("utf-8"), "text/html; charset=utf-8",
+                       (("Set-Cookie", cookie), *((("Retry-After", str(wait)),) if wait else ())))
+
+        def _sent_by_a_form(self, sites: set[str]) -> bool:
+            """Because of "Referrer-Policy: no-referrer", browsers send forms with the origin "null". Then other headers, which no page can set, must show the way."""
+            if self.headers.get("Origin") in (None, "null") and (
+                    self.headers.get("Sec-Fetch-Mode") != "navigate"
+                    or self.headers.get("Sec-Fetch-Dest") != "document"
+                    or self.headers.get("Sec-Fetch-User") != "?1"
+                    or self.headers.get("Sec-Fetch-Site") not in sites):
+                self._json(403, {"error": "origin rejected"})
+                return False
+            return True
 
         def _login(self) -> None:
             if not self._host_origin_valid(allow_null_origin=True):
                 return
-            origin = self.headers.get("Origin")
-            if origin in (None, "null"):
-                if (
-                    self.headers.get("Sec-Fetch-Mode") != "navigate"
-                    or self.headers.get("Sec-Fetch-Dest") != "document"
-                    or self.headers.get("Sec-Fetch-User") != "?1"
-                    or self.headers.get("Sec-Fetch-Site") not in {"none", "same-origin"}
-                ):
-                    self._json(403, {"error": "origin rejected"})
-                    return
+            if not self._sent_by_a_form({"none", "same-origin"}):
+                return
             length = _length(self.headers.get("Content-Length", ""), 4096)
             if length is None:
                 self._json(413, {"error": "login request is too large or invalid"})
@@ -751,29 +838,31 @@ def create_dashboard_server(database: str | Path, *, host: str = "127.0.0.1", po
                 self._json(415, {"error": "form submission is required"})
                 return
             try:
-                form = parse_qs(self.rfile.read(length).decode("utf-8"),
+                form = parse_qs(self._body(length).decode("utf-8"),
                                 keep_blank_values=True, strict_parsing=True, max_num_fields=2)
             except (UnicodeDecodeError, ValueError):
                 self._json(400, {"error": "login request rejected"})
                 return
             nonce = self._cookie("treatmind_login")
-            with self.server.auth_lock:
-                challenge = self.server.login_challenges.pop(nonce, None) if nonce else None
             supplied_csrf = form.get("csrf_token", [""])[0] if set(form) == {"csrf_token", "token"} else ""
-            if (challenge is None or challenge["expires_at"] <= time.monotonic() or
-                    len(form.get("csrf_token", [])) != 1 or len(form.get("token", [])) != 1 or
-                    not _same(supplied_csrf, challenge["csrf_token"])):
+            if (len(form.get("csrf_token", [])) != 1 or len(form.get("token", [])) != 1 or
+                    not self.server.guard.form_valid(nonce, supplied_csrf)):
                 self._json(403, {"error": "login request rejected"})
                 return
-            supplied_token = form["token"][0]
-            token_matches = hmac.compare_digest(supplied_token.encode("utf-8"), access_token.encode("ascii"))
-            if not 32 <= len(supplied_token) <= 256 or not supplied_token.isascii() or not token_matches:
+            browser = self._cookie("treatmind_browser")
+            accepted, wait = self.server.guard.browser(form["token"][0], browser)
+            if wait:
+                self._refused_for(wait)
+                self._login_form(429, wait=wait)
+                return
+            if not accepted:
                 self._report("auth.login_failed", "REJECTED", EventSeverity.WARNING)
-                self._new_login_challenge(invalid=True)
+                self._login_form(401)
                 return
             now = time.monotonic()
             session_id = secrets.token_urlsafe(32)
             session_csrf = secrets.token_urlsafe(32)
+            page_key = secrets.token_urlsafe(32)
             with self.server.auth_lock:
                 self.server.sessions = {
                     key: value for key, value in self.server.sessions.items()
@@ -784,23 +873,28 @@ def create_dashboard_server(database: str | Path, *, host: str = "127.0.0.1", po
                     return
                 self.server.sessions[session_id] = {
                     "csrf_token": session_csrf,
+                    "page_key": page_key,
                     "expires_at": now + self.server.session_lifetime_seconds,
                 }
             session_cookie = (f"treatmind_session={session_id}; HttpOnly; SameSite=Strict; Path=/; "
                               f"Max-Age={self.server.session_lifetime_seconds}")
+            # Opens nothing. It only gives this browser its own counter for wrong attempts. No "Secure": this is plain local HTTP.
+            browser_cookie = (f"treatmind_browser={self.server.guard.remember(browser)}; HttpOnly; SameSite=Strict; Path=/login; "
+                              f"Max-Age={self.server.guard.KNOWN_SECONDS}")
             clear_login_cookie = "treatmind_login=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0"
             self._report("auth.login_succeeded", "ACCEPTED")
             # The console needs the platform service; without it the basic pages remain the entry point.
             landing = "/app/" if self.server.platform is not None else "/"
             self._send(303, b"", "text/plain; charset=utf-8",
-                       (("Location", landing), ("Set-Cookie", session_cookie),
+                       # Browsers keep the part behind "#" for themselves: it is sent to no server. The page removes it at once.
+                       (("Location", f"{landing}#page-key={page_key}"), ("Set-Cookie", session_cookie), ("Set-Cookie", browser_cookie),
                         ("Set-Cookie", clear_login_cookie)))
 
         def _logout(self) -> None:
             if self._auth_kind != "session" or self._auth_session is None:
                 self._unauthorized()
                 return
-            if not self._host_origin_valid(require_origin=True):
+            if not self._sent_by_a_form({"same-origin"}):
                 return
             length = _length(self.headers.get("Content-Length", ""), 2048)
             if (length is None or
@@ -808,7 +902,7 @@ def create_dashboard_server(database: str | Path, *, host: str = "127.0.0.1", po
                 self._json(400, {"error": "logout request rejected"})
                 return
             try:
-                form = parse_qs(self.rfile.read(length).decode("utf-8"),
+                form = parse_qs(self._body(length).decode("utf-8"),
                                 keep_blank_values=True, strict_parsing=True, max_num_fields=1)
             except (UnicodeDecodeError, ValueError):
                 self._json(400, {"error": "logout request rejected"})
@@ -912,7 +1006,7 @@ def create_dashboard_server(database: str | Path, *, host: str = "127.0.0.1", po
                     raise ApiError(400, "Unsupported query parameter.")
                 if self.headers.get_content_type().casefold() != "application/json":
                     raise ApiError(415, "The request must be JSON.")
-                raw = self.rfile.read(length)
+                raw = self._body(length)
                 try:
                     body = _json_object(raw) if raw else {}
                 except ValueError:
@@ -971,7 +1065,7 @@ def create_dashboard_server(database: str | Path, *, host: str = "127.0.0.1", po
             if request_path == "/login":
                 if not self._host_origin_valid():
                     return
-                self._new_login_challenge()
+                self._login_form()
                 return
 
             if not self._authorized():
@@ -1260,7 +1354,7 @@ def create_dashboard_server(database: str | Path, *, host: str = "127.0.0.1", po
                 if self.headers.get_content_type().casefold() != "application/json":
                     self._json(415, {"error": "application/json is required"})
                     return
-                body = self.rfile.read(length)
+                body = self._body(length)
                 if self.path == "/api/assessments":
                     request = _json_object(body)
                     assessment_id = self.server.controller.start(request)
@@ -1297,7 +1391,7 @@ def create_dashboard_server(database: str | Path, *, host: str = "127.0.0.1", po
                 if self.headers.get_content_type().casefold() != "application/json":
                     self._json(415, {"error": "application/json is required"})
                     return
-                body = self.rfile.read(length) if length else b"{}"
+                body = self._body(length) if length else b"{}"
                 request = _json_object(body)
                 if not isinstance(request, dict) or set(request) - {"verify"} or not isinstance(
                         request.get("verify", False), bool):
@@ -1317,7 +1411,9 @@ def create_dashboard_server(database: str | Path, *, host: str = "127.0.0.1", po
             return
 
     try:
-        return _DashboardHTTPServer((host, port), Handler, reader, control_service, capability_service, platform)
+        server = _DashboardHTTPServer((host, port), Handler, reader, control_service, capability_service, platform)
+        server.guard = SignInGuard(access_token)
+        return server
     except Exception:
         reader.close()
         raise
@@ -1357,7 +1453,7 @@ def build_planner_from_environment(registry, environ=None, *,
 def main(argv: list[str] | None = None) -> int:
     import argparse
     parser = argparse.ArgumentParser(description="Authenticated loopback TreatMind dashboard")
-    parser.add_argument("--database", required=True, help="local SQLite runtime database; created when it does not exist")
+    parser.add_argument("--database", help="local SQLite runtime database; created when it does not exist")
     parser.add_argument("--host", default="127.0.0.1", choices=("127.0.0.1", "::1", "localhost"))
     parser.add_argument("--port", default=8765, type=int)
     parser.add_argument("--report-directory", default="./reports",
@@ -1381,12 +1477,22 @@ def main(argv: list[str] | None = None) -> int:
                     help="allow tool tests that contact an external service")
     parser.add_argument("--event-retention-days", type=int, default=30, help="days to keep the live event log (default 30)")
     parser.add_argument("--maximum-events", type=int, default=100_000, help="events to keep in the live event log (default 100000)")
+    parser.add_argument("--new-token", action="store_true", help="print a new strong token for TREATMIND_DASHBOARD_TOKEN and stop")
     args = parser.parse_args(argv)
+    if args.new_token:
+        print(new_token())
+        return 0
+    if not args.database:
+        parser.error("the following arguments are required: --database")
     token = os.environ.get("TREATMIND_DASHBOARD_TOKEN")
-    if not isinstance(token, str) or not 32 <= len(token) <= 256 or not token.isascii():
-        print("Dashboard configuration error: TREATMIND_DASHBOARD_TOKEN must contain 32-256 ASCII characters",
-              file=sys.stderr)
+    try:
+        validate_token(token, "TREATMIND_DASHBOARD_TOKEN")
+    except ValueError as exc:
+        print(f"Dashboard configuration error: {exc}", file=sys.stderr)
         return 2
+    from ..core import tool_environment
+    if tool_environment.notice():
+        print(tool_environment.notice(), file=sys.stderr)
     repository = controller = server = platform = audit = None
     try:
         from .dashboard_control import RuntimeDashboardController
@@ -1463,6 +1569,8 @@ def main(argv: list[str] | None = None) -> int:
             previous_handlers[signal.SIGINT] = signal.signal(signal.SIGINT, stop)
     try:
         print(f"TreatMind dashboard listening at http://{args.host}:{server.server_port}/")
+        if mistyped(token):
+            print("Note: this dashboard token looks like one of TreatMind with a typing error. It works as you typed it.", file=sys.stderr)
         server.serve_forever()
     except KeyboardInterrupt:
         return 0

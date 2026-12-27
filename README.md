@@ -24,22 +24,51 @@ python3 tools/install_dependencies.py --groups all             # show the plan, 
 ```
 
 On Kali, `tools/setup_kali.sh` also shows the exact `apt-get` command for missing programs and asks before it runs it. Kali now ships Python 3.14, which
-has no lock file yet. Without an installed Python 3.13, use `tools/setup_kali.sh --python 3.14 --without-lock`. On Windows,
-`powershell -ExecutionPolicy Bypass -File tools\setup_windows.ps1` lists missing programs and installs none of them. Windows blocks scripts by default; the option
-`-ExecutionPolicy Bypass` allows this one start and changes no setting.
+has no lock file yet. Without an installed Python 3.13, use `tools/setup_kali.sh --python 3.14 --without-lock`.
 
-Start the dashboard on Linux or macOS:
+### Windows 10 and 11
+
+Install Python 3.13, 64 bit, extract the archive into your user folder, open PowerShell in the extracted folder, and run these commands one after the other. They need no
+administrator rights:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\install_windows.ps1
+```
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\verify_installation.ps1
+```
+
+```powershell
+.\run_dashboard.bat
+```
+
+| File | What it does |
+|---|---|
+| `install_windows.ps1` | Finds Python, shows its plan, asks, installs into this folder, and makes `.env` with a new dashboard token. It never changes an existing `.env`, can be run again, and starts no scan |
+| `verify_installation.ps1` | Checks files, packages, commands, settings and the dashboard, and lists missing optional tools |
+| `run_dashboard.bat` | Starts the dashboard at `http://127.0.0.1:8765/`. `run_dashboard.bat copy-token` copies the sign-in token. `Ctrl+C` stops it |
+| `run_treatmind.bat` | One assessment on the command line; without options, it shows the help |
+
+Windows blocks scripts by default. `-ExecutionPolicy Bypass` allows this one start and changes no setting. Missing programs, such as Nmap, are listed and never installed.
+Everything else, also what to do about errors, is in the [installation guide for Windows](INSTALLATION_GUIDE_WINDOWS.md).
+
+### Linux and macOS
+
+Start the dashboard:
 
 ```bash
 mkdir -p data evidence
-export TREATMIND_DASHBOARD_TOKEN="$(python3 -c 'import secrets; print(secrets.token_urlsafe(32))')"
+export TREATMIND_DASHBOARD_TOKEN="$(.venv/bin/treatmind-web-dashboard --new-token)"
 echo "$TREATMIND_DASHBOARD_TOKEN"
 .venv/bin/treatmind-web-dashboard --database data/treatmind.db --evidence-directory evidence
 ```
 
-Open `http://127.0.0.1:8765/` and sign in with the token. Files to analyze go in `evidence/`.
+Open `http://127.0.0.1:8765/` and sign in with the token. Files to analyze go in `evidence/`. A strong random token of your own still works;
+words, names, dates and UUIDs are refused, also when they are encoded. Wrong attempts are limited for every token. See [Security](SECURITY.md) for the token, its limits and
+how to change it.
 
-More: [Requirements status](docs/REQUIREMENTS_STATUS.md) (what is still open), [Tool status report](docs/TOOL_STATUS_REPORT.md),
+More: [Security](SECURITY.md), [Requirements status](docs/REQUIREMENTS_STATUS.md) (what is still open), [Tool status report](docs/TOOL_STATUS_REPORT.md),
 [What each operation does](docs/OPERATION_BEHAVIOR.md), [Platform architecture](docs/PLATFORM_ARCHITECTURE.md).
 
 ## What runs, what asks
@@ -52,6 +81,9 @@ All 62 tools are offered. What an operation will do this time decides whether it
 | Requests one page of the target | Accept the risk once for this address. At most 3 requests |
 | Sends data to an outside service, DNS server, proxy or AI provider | Consent for each recipient and assessment. A saved key is not consent |
 | Can do more than TreatMind can prevent, signs in, sends attack strings, or reads more of this machine | Approval, valid once and for 15 minutes |
+
+Addresses of the internal service of cloud computers, such as `169.254.169.254`, always need an approval, because they can hand out access keys. A name that
+leads to one is stopped before anything is sent. Behind a system proxy, only the proxy sees where a name leads.
 
 > A web server can change data on any request, including `GET` and `HEAD`. TreatMind can control which requests it sends. It cannot
 > know or prove what the server does with them.
@@ -129,7 +161,8 @@ DNS performs bounded queries for A, AAAA, MX, NS, TXT, and CNAME. WHOIS reads re
 
 ## Configuration
 
-Copy `.env.example` to an untracked `.env`, or supply these values through the process environment or a secrets manager:
+On Windows, `install_windows.ps1` makes `.env`, and the two `run_*.bat` files read it. Elsewhere, `python tools/start.py prepare` makes it, and
+`.venv/bin/python tools/start.py dashboard` or `… treatmind` reads it. You can also supply these values through the process environment or a secrets manager:
 
 ```text
 SHODAN_API_KEY=
@@ -138,9 +171,9 @@ CENSYS_API_SECRET=
 ```
 
 Other tools have settings too. The dashboard shows them on the page of each tool, and `treatmind_security_engine/registry/dependency_manifest.py` lists all of
-them. `.env.example` does not contain every variable: the dashboard token and the planner settings are missing there.
+them, and so does `.env.example`.
 
-The engine does not load `.env` automatically. It reads environment variables directly and never includes credential values in results. Missing package dependencies result in `NOT_INSTALLED`; missing API credentials result in `REQUIRES_CONFIGURATION`.
+The `treatmind-*` commands and the Python interface do not load `.env`. They read environment variables directly and never include credential values in results. Missing package dependencies result in `NOT_INSTALLED`; missing API credentials result in `REQUIRES_CONFIGURATION`.
 
 ## Run
 
@@ -521,7 +554,8 @@ live event replay. See [Phase 10 terminal dashboard](docs/PHASE10_TERMINAL_DASHB
 For the local web dashboards, run
 `python -m treatmind_security_engine.agent.web_dashboard --database <local-runtime-database>`. The database is created when it does not exist.
 The server binds to loopback, requires the configured Bearer token, and also
-supports a browser login with short-lived server-side sessions. Open `/app/` for
+supports a browser login with short-lived server-side sessions. Wrong tokens are
+limited, see [Security](SECURITY.md). Open `/app/` for
 the main interface or `/` for the basic server-rendered pages. Cookie-based
 state-changing requests require same-origin CSRF validation. The standalone
 command offers every tool and applies the rules above.
@@ -568,17 +602,18 @@ recording engine. It never invokes scanner code. See
 | `treatmind-verify` | Controlled test of each tool with sample data |
 | `treatmind-audit` | List, check, back up and checkpoint the audit log |
 
-The files `docs/PHASE*.md` describe earlier states of the project. Where they differ from this page, this page is right.
+The files `docs/PHASE*.md` describe earlier states of the project. Where they differ from this page, this page is right. Outdated reports are in
+`docs/archive/`.
 
 ## Known limits
 
-- In the dashboard, an assessment stops at the first tool that fails. The command line continues. `oletools` fails on executable files, so the assessment of
-  such a file as "suspicious file" stops there and YARA does not run.
+- In the dashboard, an assessment stops at the first tool that fails. The command line continues.
 - The dashboard offers no API target, so `schemathesis` runs only from the command line. Its SMB check (`impacket`) is always skipped, because the page has no
   field for the SMB permission. Links between Nmap and Impacket findings therefore need the command line or Python.
 - New reports can be created only until the dashboard restarts.
 - The controls work on Linux only. On Windows and macOS nearly every operation asks.
-- One shared token, no user accounts, plain HTTP on this machine only.
+- One shared token, no user accounts, plain HTTP on this machine only. Other local programs whose pages you open can receive the session cookie,
+  which opens no data alone, see [Security](SECURITY.md).
 - More: [Requirements status](docs/REQUIREMENTS_STATUS.md).
 
 ## Capability awareness and controlled fallback
@@ -625,10 +660,27 @@ Without consent the plan is made by the built-in rules.
 runs every scanner in its own process group and kills the group (SIGTERM, then SIGKILL after a grace period) at
 the registry timeout. The step is recorded `FAILED` with `timed_out`, `timeout_enforced` and
 `outcome_certainty: "uncertain"`, and is **never retried automatically**. Set `TREATMIND_SCANNER_START_METHOD`
-(`fork`, `forkserver`, `spawn`) to change the start method. In the standalone `treatmind-recon` command, tools behind
-the kernel limit, library gate or browser gate also run in their own process with the registry timeout. The others use their own
-internal timeouts unless you add `--scanner-timeout SECONDS` (1–3600), which applies the deadline to every scanner. Python 3.12+ warns when forking a multi-threaded
+(`fork`, `forkserver`, `spawn`) to change the start method. In the standalone `treatmind-recon` command, every reviewed tool
+also runs in its own process. Tools behind the kernel limit, library gate or browser gate get the registry timeout. The others keep
+their own timeouts and are stopped only as a last resort, at the longest registry timeout or 30 seconds after their own limit.
+`--scanner-timeout SECONDS` (1–3600) applies one deadline to every scanner. Python 3.12+ warns when forking a multi-threaded
 process; a child that deadlocks is still killed at its deadline.
+
+**Environment variables of a tool.** The process of a reviewed tool, and each program it starts, gets a fixed list of system
+variables, TreatMind settings without secrets, and the credentials of this tool only. Nmap, for example, does not inherit the key for
+Shodan. Unknown variables are left out. Proxy settings, which can contain a sign-in, reach only tools that may use the network.
+
+- `TREATMIND_TOOL_ENVIRONMENT` names further harmless settings, separated by commas. Names or values that look like a secret are
+  refused, with a message at the start.
+- The package installer runs pip with a fixed list of system, network, pip and compiler variables. A package that is built from
+  source could read these, including a sign-in in a proxy or package index address.
+- A scanner of your own keeps its variables, except those that look like a secret. Name the ones it needs in `needed_environment`.
+
+What this does **not** do: it recognizes secrets by names and known formats, so a secret with a harmless name can reach a scanner of
+your own. It does not hide files such as `~/.aws` or `~/.docker`. And it is no protection from a hostile program: under the same user
+account, it can read the variables of the main process. Where process isolation is not available, a tool runs in the main process.
+TreatMind still chooses the variables of the programs that it starts itself, but Nmap, TShark and browsers are started by their Python
+libraries and then inherit everything.
 
 **Interrupted operations.** On startup, assessments left active by a crashed process become `INTERRUPTED` (not
 `FAILED`), and each step that had started but not finished gets a `tool.interrupted` event marked

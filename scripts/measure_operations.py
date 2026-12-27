@@ -140,7 +140,8 @@ def read_calls(text: str) -> dict[str, set[str]]:
 def measure(tool: str, operation: str) -> dict:
     with tempfile.TemporaryDirectory(prefix="treatmind-measure-") as name:
         folder = Path(name)
-        done = subprocess.run([sys.executable, __file__, "--inside", str(folder), tool, operation], capture_output=True, text=True, timeout=1000)
+        done = subprocess.run([sys.executable, __file__, "--inside", str(folder), tool, operation], capture_output=True, text=True, timeout=1000,
+                              env=dict(os.environ))  # TreatMind itself, which gives each tool its own
         calls = folder / "calls"
         if done.returncode or not calls.exists():
             return {"tool": tool, "operation": operation, "outcome": "NOT MEASURED", "reason": (done.stderr.strip().splitlines() or ["no record"])[-1][:200],

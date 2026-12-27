@@ -1,0 +1,9 @@
+# Checked by hand: invented test values and names of variables, no secrets. Each line names one place in one commit.
+8705ac9fa734f357540a7394472c8c744c23ec3b:tests/test_dependency_installer.py:generic-api-key:100
+8705ac9fa734f357540a7394472c8c744c23ec3b:tests/test_dependency_report.py:generic-api-key:81
+4b69784094e00a9ae4039cb00d991a182a5d5070:tests/test_external_disclosure.py:generic-api-key:17
+4b69784094e00a9ae4039cb00d991a182a5d5070:tests/test_run_guard.py:generic-api-key:66
+4b69784094e00a9ae4039cb00d991a182a5d5070:treatmind_security_engine/core/credentials.py:generic-api-key:47
+4b69784094e00a9ae4039cb00d991a182a5d5070:treatmind_security_engine/core/credentials.py:generic-api-key:48
+4b69784094e00a9ae4039cb00d991a182a5d5070:treatmind_security_engine/core/credentials.py:generic-api-key:49
+44ffee8c70982e5f2c8bee72749ac39349d47713:tests/test_authentication.py:generic-api-key:24

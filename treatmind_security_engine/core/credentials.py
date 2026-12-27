@@ -63,11 +63,27 @@ class CredentialMisplaced(PermissionError):
     """A credential was about to leave its own sign-in field. The message never contains the value."""
 
 
+_withheld: dict[str, str] = {}
+
+
+def withhold(names: Iterable[str]) -> None:
+    """Remove variables from this process's environment, so that started programs do not inherit them.
+
+    The known credentials among them stay recognizable here. Otherwise this process could no longer notice that the
+    key of another service is about to be sent, logged or reported.
+    """
+    for name in tuple(names):
+        value = os.environ.pop(name, None)
+        if value and name in CREDENTIAL_VARIABLES:
+            _withheld[name] = value
+
+
 def configured(environment: Mapping[str, str] | None = None, extra: Iterable[str] = ()) -> dict[str, str]:
     """Credentials that are set and long enough to be recognized. ``extra`` names further variables."""
     environment = os.environ if environment is None else environment
+    withheld = _withheld if environment is os.environ else {}
     return {name: value for name in (*CREDENTIAL_VARIABLES, *extra)
-            if len(value := (environment.get(name) or "").strip()) >= MINIMUM_LENGTH}
+            if len(value := (environment.get(name) or withheld.get(name) or "").strip()) >= MINIMUM_LENGTH}
 
 
 def _forms(value: str) -> tuple[str, ...]:

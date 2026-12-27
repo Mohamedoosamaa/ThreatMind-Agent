@@ -53,7 +53,8 @@ def session(board):
     status, headers, _ = sign_in(board)
     assert status == 303
     cookie = next(value.split(";")[0] for name, value in headers if value.startswith("treatmind_session="))
-    return {"Cookie": cookie, "Origin": f"http://127.0.0.1:{board.port}"}
+    key = dict(headers)["Location"].partition("#page-key=")[2]
+    return {"Cookie": cookie, "X-TreatMind-Page": key, "Origin": f"http://127.0.0.1:{board.port}"}
 
 
 # ---------------------------------------------------------------- characters outside ASCII

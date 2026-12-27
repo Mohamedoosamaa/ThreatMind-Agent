@@ -6,6 +6,8 @@ from urllib.request import Request, urlopen
 
 import pytest
 
+from _sample_tokens import sample_token
+
 from treatmind_security_engine.agent.engine_adapter import EngineAdapter
 from treatmind_security_engine.agent.planner import DeterministicPlanner
 from treatmind_security_engine.agent.provider_planner import LLMPlanner
@@ -27,7 +29,7 @@ from treatmind_security_engine.targets import WebTarget
 
 HTTP_POLICY = ExecutionPolicyConfig((("requests", "inspect_http"), ("httpx", "inspect_http")))
 SECRET = "integration-secret-value-must-never-leak"
-TOKEN = "D" * 40
+TOKEN = sample_token("D")
 
 
 class ScriptedInspector:

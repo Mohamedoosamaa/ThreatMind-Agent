@@ -2,7 +2,7 @@ import copy
 from datetime import datetime, timezone
 from .assessment import FindingCorrelator, FindingDeduplicator, FindingNormalizer, RiskAssessmentEngine
 from .base_scanner import attach_collected_details
-from .isolation import ScannerDeadline, run_scan_isolated
+from .isolation import ScannerDeadline, isolation_available, run_scan_isolated
 from .result import AssessmentResult, ExecutionStatus, ToolExecution
 from .scope_manager import ScopeManager
 
@@ -127,6 +127,14 @@ def _reviewed(scanner):
     return declared.operation_id, OperationBehavior("program" if declared.network else "kernel"), DEFAULT_DEADLINE_SECONDS
 
 
+def _generous_deadline(scanner) -> ScannerDeadline:
+    """For a tool without a limit from the operator: a last resort that never cuts off the tool's own time limit."""
+    from ..registry.defaults import trusted_execution_binding
+    binding = trusted_execution_binding(scanner.name)
+    longest = float(binding.maximum_timeout_seconds) if binding is not None else _reviewed(scanner)[2]
+    return ScannerDeadline(min(3600.0, max(longest, (scanner.own_time_limit() or 0.0) + 30.0)))
+
+
 def _check_acts(scanner) -> bool:
     behavior = _reviewed(scanner)[1]
     return behavior is not None and behavior.check_acts
@@ -166,6 +174,9 @@ def _run_admitted(gate, admission, scanner, target, deadline) -> ToolExecution:
             execution = run_scan_isolated(scanner, deadline or ScannerDeadline(_reviewed(scanner)[2]), limits=limits)
         else:
             scanner.apply_limits(limits)
+            if deadline is None and isolation_available():
+                # Only its own process can start programs without the keys of all other tools.
+                deadline = _generous_deadline(scanner)
             execution = run_scan_isolated(scanner, deadline) if deadline else attach_collected_details(scanner, scanner.run_scan())
     except Exception as exc:
         execution = ToolExecution(scanner.name, ExecutionStatus.FAILED, str(exc))

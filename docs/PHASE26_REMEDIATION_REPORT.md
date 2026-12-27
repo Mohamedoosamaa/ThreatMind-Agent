@@ -1,7 +1,7 @@
 # Phase 26 — remediation technical report
 
 Date: 2026-12-20. Base: commit `c33d475` (Phase 25 state). The findings come from the Phase 26 audit, recorded
-in `PHASE26_PRE_IMPLEMENTATION_AUDIT.md`. Every result below comes from a command run in the Phase 26
+in `archive/PHASE26_PRE_IMPLEMENTATION_AUDIT.md`. Every result below comes from a command run in the Phase 26
 environment: Linux container; CPython 3.11.x, 3.12.x and 3.13.x; no CI runner; no Anthropic credentials used.
 
 ## 1. Finding status
@@ -113,5 +113,5 @@ It is not verified, and should not be described as verified:
   - `pyproject.toml`, `requirements.txt`, `.gitignore`, `MANIFEST.in`, `.github/workflows/ci.yml`;
   - `scripts/verify_package.py`, `scripts/provider_smoke.py`;
   - `README.md`, `CHANGELOG.md`;
-  - this report, `PHASE26_PRE_IMPLEMENTATION_AUDIT.md`, `PHASE_PROGRESS.md`.
+  - this report, `archive/PHASE26_PRE_IMPLEMENTATION_AUDIT.md`, `archive/PHASE_PROGRESS.md`.
 - **Removed from version control:** `dist/`, `treatmind_security_engine.egg-info/`, `data/*`, `phase25-changes.patch`.

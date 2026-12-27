@@ -3,6 +3,7 @@ from pathlib import Path
 
 import pytest
 
+from _authorization import allowed, asks
 from treatmind_security_engine.agent.engine_adapter import EngineAdapter, ToolSelection
 from treatmind_security_engine.engine import SecurityEngine, build_default_plugin_manager
 from treatmind_security_engine.policy.engine import ExecutionPolicyConfig
@@ -70,9 +71,13 @@ def test_unconfigured_tool_is_denied_by_policy(tmp_path, monkeypatch):
 
 
 # ---------------------------------------------------------------- controlled verification
+def answers(tool, folder):
+    return allowed(folder, approvals=asks(*(f"{tool}.{name}" for name in build_platform_tool_registry().get(tool).supported_operation_ids)))
+
+
 @pytest.mark.parametrize("tool", ["log-analysis", "file-triage", "ioc-match", "file-integrity", "cloudtrail", "config-audit"])
-def test_built_in_tools_verify_for_real(tool):
-    result = verify_tool(tool)
+def test_built_in_tools_verify_for_real(tool, tmp_path):
+    result = verify_tool(tool, **answers(tool, tmp_path))
     assert (result.outcome, result.execution_status) == (VERIFIED, "COMPLETED"), result.reason
     assert result.evidence_sha256.startswith("sha256:") and result.environment == environment_fingerprint(tool)
 
@@ -83,16 +88,16 @@ def test_verification_never_contacts_a_service_unless_allowed():
         assert result.outcome == SKIPPED and "external" in result.reason
 
 
-def test_wrong_output_is_not_verified(monkeypatch):
+def test_wrong_output_is_not_verified(monkeypatch, tmp_path):
     import dataclasses
     from treatmind_security_engine.verification import runner
     monkeypatch.setattr(runner, "CASES", {**CASES, "log-analysis": dataclasses.replace(CASES["log-analysis"], check=lambda _: False)})
-    result = verify_tool("log-analysis")
+    result = verify_tool("log-analysis", **answers("log-analysis", tmp_path))
     assert result.outcome == "FAILED" and "did not match" in result.reason
 
 
-def test_verification_runs_in_a_separate_process():
-    assert verify_in_subprocess("file-triage").outcome == VERIFIED
+def test_verification_runs_in_a_separate_process(tmp_path):
+    assert verify_in_subprocess("file-triage", approvals=asks("file-triage.triage_file"), audit_database=tmp_path / "audit.db").outcome == VERIFIED
 
 
 @pytest.mark.parametrize("tool,module", [("angr", "angr"), ("unicorn", "unicorn"), ("pyshark", "pyshark"), ("wafw00f", "wafw00f")])

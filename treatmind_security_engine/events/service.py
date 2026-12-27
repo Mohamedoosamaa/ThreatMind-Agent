@@ -150,7 +150,7 @@ class EventService:
         self._connection = sqlite3.connect(self.database, timeout=timeout_seconds, check_same_thread=False,
                                            isolation_level=None)
         try:
-            self._connection.execute("PRAGMA busy_timeout=5000")
+            self._connection.execute("PRAGMA busy_timeout=15000")  # several writers on a slow disk, as measured on Windows
             self._write(ensure_event_log)
         except Exception:
             self._connection.close()

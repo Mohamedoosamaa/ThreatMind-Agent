@@ -7,6 +7,7 @@ import types
 import pytest
 from importlib.machinery import ModuleSpec
 
+from _authorization import allowed, asks
 from treatmind_security_engine.core import ExecutionStatus, PluginManager, SecurityOrchestrator
 from treatmind_security_engine.scanners.network import (
     DpktScanner, NetworkAddressScanner, NetworkInterfaceScanner, NmapScanner,
@@ -377,7 +378,7 @@ def test_netifaces_missing_direct_execution_fails_explicitly(monkeypatch):
     assert result.message.startswith("Interface enumeration failed: ModuleNotFoundError:")
 
 
-def test_other_network_scanners_run_when_netifaces_is_missing(monkeypatch):
+def test_other_network_scanners_run_when_netifaces_is_missing(monkeypatch, tmp_path):
     pytest.importorskip("netaddr")
     find_spec = importlib.util.find_spec
     monkeypatch.setattr("treatmind_security_engine.scanners.network.importlib.util.find_spec",
@@ -385,7 +386,7 @@ def test_other_network_scanners_run_when_netifaces_is_missing(monkeypatch):
     # Where Nmap is installed, this would otherwise start a real scan of the range.
     monkeypatch.setattr(NmapScanner, "check_dependencies", lambda self: (False, "Nmap disabled for this unit test."))
     target = NetworkTarget("192.0.2.0/24", "network", ["192.0.0.0/16"])
-    outcome = SecurityOrchestrator(register_network_plugins(PluginManager())).assess(target)
+    outcome = SecurityOrchestrator(register_network_plugins(PluginManager()), **allowed(tmp_path, approvals=asks("netaddr.analyze_range"))).assess(target)
     by_tool = {execution.tool: execution for execution in outcome.executions}
     assert "netifaces" not in by_tool
     assert by_tool["netaddr"].status is ExecutionStatus.COMPLETED
@@ -428,7 +429,7 @@ def test_pcap_invalid_file_and_target_compatibility(tmp_path):
     with pytest.raises(ValueError): DpktScanner().validate_target(NetworkTarget("192.0.2.1", "network", ["192.0.2.1"]))
 
 
-def test_network_plugin_registration_and_orchestration_scope(monkeypatch):
+def test_network_plugin_registration_and_orchestration_scope(monkeypatch, tmp_path):
     pytest.importorskip("netaddr")
 
     monkeypatch.setattr(
@@ -441,7 +442,7 @@ def test_network_plugin_registration_and_orchestration_scope(monkeypatch):
     assert len(manager.names()) == 6
 
     target = NetworkTarget("192.0.2.0/24", "network", ["192.0.0.0/16"])
-    outcome = SecurityOrchestrator(manager).assess(target)
+    outcome = SecurityOrchestrator(manager, **allowed(tmp_path, approvals=asks("netaddr.analyze_range"))).assess(target)
 
     assert {execution.tool for execution in outcome.executions} == {"nmap", "netaddr"}
     assert next(item for item in outcome.executions if item.tool == "netaddr").status is ExecutionStatus.COMPLETED

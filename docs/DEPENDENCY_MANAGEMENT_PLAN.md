@@ -690,7 +690,7 @@ top of the repository.
 **Modify: project files and documents**
 
 `pyproject.toml`, `requirements.txt`, `requirements-interface-inventory.txt`, `scripts/verify_package.py`, `.github/workflows/ci.yml`, `.env.example`, `README.md`, `CHANGELOG.md`, `docs/PLATFORM_ARCHITECTURE.md`, `docs/TOOL_STATUS_REPORT.md`, `docs/REQUIREMENTS_STATUS.md`,
-`docs/PHASE6_PROVIDER_PLANNING.md`, `docs/PHASE14_EXECUTION_POLICY.md`, `docs/PHASE22_SECURITY_REVIEW.md`
+`docs/PHASE6_PROVIDER_PLANNING.md`, `docs/PHASE14_EXECUTION_POLICY.md`, `docs/archive/PHASE22_SECURITY_REVIEW.md`
 
 **Modify: existing tests, preparation only**
 

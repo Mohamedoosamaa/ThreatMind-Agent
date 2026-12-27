@@ -1,5 +1,5 @@
 // Findings, evidence and reports.
-import { assessmentLink, bytes, empty, facts, get, h, json, openDrawer, pager, panel, query, region, search, select, sentence, SEVERITIES, severity, table, time, toolLink, toast, loading } from "./core.js";
+import { assessmentLink, bytes, download, empty, facts, get, h, json, openDrawer, pager, panel, query, region, search, select, sentence, SEVERITIES, severity, table, time, toolLink, toast, loading } from "./core.js";
 import { severityBars } from "./charts.js";
 
 export function openFinding(item) {
@@ -52,7 +52,7 @@ export function evidencePage(page) {
 export function reportsPage(page) {
   let offset = 0;
   const main = region(() => get("/api/v1/reports" + query({ offset, limit: 50 })), (data) => data.items.length ? [table([
-    { label: "Report", value: (item) => [h("a", { href: `/api/v1/assessments/${encodeURIComponent(item.assessment_id)}/reports/${item.format}`, download: "" }, item.file_name)] }, { label: "Format", value: (item) => item.format.toUpperCase() },
+    { label: "Report", value: (item) => [h("button", { class: "link-button", type: "button", onclick: () => download(`/api/v1/assessments/${encodeURIComponent(item.assessment_id)}/reports/${item.format}`).catch((error) => toast(error.message, "bad")) }, item.file_name)] }, { label: "Format", value: (item) => item.format.toUpperCase() },
     { label: "Assessment", value: (item) => assessmentLink(item.assessment_id, item.target_label || undefined) }, { label: "Size", value: (item) => bytes(item.byte_size), class: "number" }, { label: "Created", value: (item) => time(item.created_at), class: "nowrap" }], data.items, "Reports"),
   pager(data, (value) => { offset = value; main.refresh(); })] : empty("No reports yet", "Open a completed assessment and choose a report format.", h("a", { class: "button", href: "#/assessments?state=COMPLETED" }, "Completed assessments")));
   page.root.append(main.node);

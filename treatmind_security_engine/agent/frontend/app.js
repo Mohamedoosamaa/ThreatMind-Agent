@@ -2,6 +2,7 @@
 // dashboards that run without the platform service.
 import { append, badge, closeDrawer, empty, fill, get, h, icon, loading, panel, problem, sentence, setCsrfToken, table, targetType, tile, time } from "./core.js";
 import { connect, connection, onConnection, onEvent } from "./live.js";
+import { forgetPageKey, signInAgain } from "./page-key.js";
 import { agentPage, healthPage, overview, teamPage } from "./pages-overview.js";
 import { settingsPage, toolPage, toolsPage } from "./pages-tools.js";
 import { assessmentPage, assessmentsPage, newAssessmentPage } from "./pages-assessments.js";
@@ -143,9 +144,10 @@ menu.addEventListener("click", () => toggleMenu(!sidebar.classList.contains("ope
 scrim.addEventListener("click", () => { toggleMenu(false); menu.focus(); });
 addEventListener("keydown", (event) => { if (event.key === "Escape" && sidebar.classList.contains("open")) { toggleMenu(false); menu.focus(); } });
 document.querySelector("#logout-button").addEventListener("click", () => {
-  if (!session?.csrf_token) { location.assign("/login"); return; }
+  if (!session?.csrf_token) { signInAgain(); return; }
   const form = h("form", { method: "post", action: "/logout" }, h("input", { type: "hidden", name: "csrf_token", value: session.csrf_token }));
   document.body.append(form);
+  forgetPageKey();
   form.submit();
 });
 start();

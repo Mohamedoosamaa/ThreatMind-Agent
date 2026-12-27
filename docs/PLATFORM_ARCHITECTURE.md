@@ -22,6 +22,8 @@ Command line, treatmind-verify, SecurityEngine, SecurityOrchestrator, create_run
 | Audit records, checkpoint, backup | `policy/audit.py`, command `treatmind-audit` |
 | Controls while a tool runs | `core/kernel_limit.py`, `core/run_guard.py`, `core/name_resolution.py` |
 | Where each credential may go | `core/credentials.py` |
+| Which variables a tool and its programs see | `core/tool_environment.py` |
+| Dashboard token, counters for wrong sign-ins | `agent/sign_in.py`, strength in `agent/token_strength.py` |
 | Packages, programs, settings | `registry/dependency_manifest.py` |
 | Installer and its report | `dependencies/`, `tools/` |
 
@@ -46,6 +48,20 @@ system, also after a kernel update. If the test fails or does not exist there, t
 | Library gate | Each request is checked inside the Python library before it is sent, and each connection by Python itself | Native code |
 | Browser gate | The browser cannot reach any host. TreatMind fetches the permitted content for it | Defects in the browser itself |
 | Arguments only | TreatMind chooses the arguments. Nothing watches the program | Everything the program does by itself, so these always ask |
+
+**A tool sees its own keys only.** Its process gets a fixed list of variables before the tool starts. That stops inheritance, not a hostile program under the
+same user account. The limits are in [Security](../SECURITY.md).
+
+**Sign-in with limits.** The server cannot tell the owner from an attacker, because both are on this machine. So wrong attempts are limited in the same way for every token.
+Separate counters keep an attack on one way in from closing the others: new browsers, each browser that signed in before, and programs. Sessions and live streams go on.
+Sign-in forms are signed instead of stored, so opening the page often blocks nobody.
+
+**The session cookie is only half of a session.** Browsers send cookies to every port of a host, so other local programs can receive it. The other half is a secret in the storage of the page, which
+browsers separate by port. `page-key.js` keeps it, and every request of the console carries it in the header `X-TreatMind-Page`. That is why the console reads the live stream and reports with `fetch`:
+`EventSource` and plain links cannot send a header. The server-rendered pages give a browser only `basic.js`, which fetches the page.
+
+**No trust in the form of a token.** `sign_in.validate_token` is the one check for the command, `create_dashboard_server()` and `SignInGuard`. It estimates the entropy, at least
+128 bits, and decodes hexadecimal, base32, base58, base64 and base85 first. If several encodings fit, the lowest result counts. UUIDs are recognized by their form alone, never by a plausible time, but not if unknown letters are directly attached; [Security](../SECURITY.md) has a table. Only tokens of 32 to 256 characters are assessed, in less than a second. An estimate says nothing about the origin of a token. The check characters of a generated token are public, so nothing but a hint for typing errors depends on them.
 
 **No record, no run.** Approvals, consents and acknowledged requests are written to a hash-chained log before the tool starts. If that fails, the tool
 does not start. The log is tamper-evident, not tamper-proof.

@@ -33,6 +33,9 @@ class BaseScanner(ABC):
     supported_target_types: set[str] = set()
     # Start method for the deadline-bounded child process; None uses the platform default.
     isolation_start_method: str | None = None
+    # Secrets that a scanner of your own needs, by the names of their environment variables. Everything else that
+    # looks like a secret is removed from its process.
+    needed_environment: tuple[str, ...] = ()
 
     def initialize(self, target): self.target = target
     def is_compatible(self, target):
@@ -45,6 +48,9 @@ class BaseScanner(ABC):
     def check_dependencies(self): return True, ""
     def apply_limits(self, limits) -> None:
         """Told which behavior was allowed for this run (``core.run_guard.RunLimits``), before ``run_scan``."""
+    def own_time_limit(self) -> float | None:
+        """Seconds this scan may take by its own settings, so that an outer limit never cuts it off. None: not known."""
+        return None
     @abstractmethod
     def run_scan(self) -> ToolExecution: ...
     def parse_results(self, raw): return raw

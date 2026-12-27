@@ -29,7 +29,7 @@ def prove(root: str | Path, environment: str | Path, *, tools=(), approvals=(), 
         arguments.append("--allow-external")
     if audit_database is not None:
         arguments += ["--audit-database", str(audit_database)]
-    done = run(arguments, timeout=timeout, cwd=root)
+    done = run(arguments, timeout=timeout, cwd=root, treatmind=True)
     try:
         answer = json.loads(done.stdout)
     except ValueError:

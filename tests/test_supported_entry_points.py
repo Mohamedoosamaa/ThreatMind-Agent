@@ -4,7 +4,7 @@ import warnings
 import pytest
 
 import treatmind_security_engine as public
-from _authorization import allowed
+from _authorization import LIMITED, allowed
 from _sample_targets import sample_targets
 from treatmind_security_engine import AuditLog, Authorization, SecurityEngine, SecurityOrchestrator, create_runtime
 from treatmind_security_engine.agent.dashboard_control import RuntimeDashboardController
@@ -107,7 +107,7 @@ def test_an_explicit_list_is_a_standing_approval_and_hides_nothing(tmp_path, set
             return decision.reason_code if decision.decision.value != "ALLOW" else None
         assert code("nmap", "scan_network", "network") is None
         assert code("dns", "lookup_records", "domain") == "consent_required"  # a list never replaces consent
-        assert code("netaddr", registry.get("netaddr").supported_operation_ids[0], "network") is None
+        assert code("netaddr", registry.get("netaddr").supported_operation_ids[0], "network") == (None if LIMITED else "approval_required")
         runtime.close()
 
 

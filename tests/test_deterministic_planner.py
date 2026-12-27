@@ -33,7 +33,7 @@ def test_planner_is_deterministic_uses_registered_compatible_tools_and_has_no_du
     assert "Timeout metadata is not enforced" in first.plan.steps[0].rationale
     assert first.plan.fingerprint == second.plan.fingerprint
     assert first.plan.plan_id != second.plan.plan_id
-    assert first.plan.created_at != second.plan.created_at
+    assert first.plan.created_at <= second.plan.created_at  # equal where the clock is coarse, as on Windows
 
 
 def test_plan_fingerprint_is_independent_of_registry_insertion_order():

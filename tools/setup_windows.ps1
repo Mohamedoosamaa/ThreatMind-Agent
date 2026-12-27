@@ -19,6 +19,7 @@ param(
     [switch]$DryRun,
     [switch]$Yes,
     [switch]$Verify,
+    [switch]$WithoutLock,
     [string]$Python
 )
 $ErrorActionPreference = 'Stop'
@@ -48,7 +49,7 @@ $installer = Join-Path $root 'tools\install_dependencies.py'
 
 Push-Location $root
 try {
-    $missing = @(& $program @first $installer --missing-programs windows --groups @Groups)
+    $missing = @(& $program @first $installer --missing-programs windows --groups @Groups | Where-Object { $_ })
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
     if ($missing.Count -gt 0) {
         Write-Host 'These programs are missing. Install the ones you need yourself; the tools that use them stay unavailable until then:'
@@ -59,6 +60,7 @@ try {
     if ($DryRun) { $options += '--dry-run' }
     if ($Yes) { $options += '--yes' }
     if ($Verify) { $options += '--verify' }
+    if ($WithoutLock) { $options += '--without-lock' }
     if ($Python) { $options += @('--python', $Python) }
     & $program @first $installer @options
     exit $LASTEXITCODE

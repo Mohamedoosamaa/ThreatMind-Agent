@@ -10,5 +10,5 @@ prune dist
 prune build
 prune scripts
 prune .github
-exclude .env.example requirements.txt requirements-interface-inventory.txt TOOL_INVENTORY.md
+exclude .env.example requirements*.txt
 global-exclude *.py[cod] __pycache__ *.db *.db-shm *.db-wal *.lock *.zip *.patch

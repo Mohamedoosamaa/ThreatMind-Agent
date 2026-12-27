@@ -30,6 +30,13 @@ reports/
 .env
 .env.*
 !.env.example
+*.pem
+*.key
+*.p12
+*.pfx
+
+# Files to analyze can be confidential or malicious
+evidence/
 
 # Release deliverables produced outside the source tree
 *.zip

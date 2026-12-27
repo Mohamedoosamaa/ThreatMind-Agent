@@ -14,7 +14,7 @@ const LABELS = {
   "risk.updated": "Risk updated", "report.generated": "Report generated", "capability.inspected": "Tools checked", "capability.unavailable": "Tool unavailable", "capability.misconfigured": "Tool needs configuration",
   "fallback.tool_selected": "Substitute tool chosen", "fallback.tool_rejected": "Substitute tool rejected", "coverage.reported": "Coverage recorded", "coverage.reduced": "Coverage reduced",
   "database.opened": "Database opened", "engine.started": "Engine started", "agent.started": "Agent started", "tool.discovery_finished": "Tools discovered", "api.action_accepted": "Request accepted", "system.started": "Dashboard started", "system.stopped": "Dashboard stopped", "system.health_changed": "Health changed", "events.pruned": "Old events removed", "auth.login_succeeded": "Signed in", "auth.login_failed": "Sign-in failed",
-  "auth.logout": "Signed out", "api.request_rejected": "Request rejected", "api.request_failed": "Request failed" };
+  "auth.logout": "Signed out", "auth.login_limited": "Many wrong sign-ins refused", "api.request_rejected": "Request rejected", "api.request_failed": "Request failed" };
 export const eventLabel = (type) => LABELS[type] || sentence(type);
 
 export function eventText(event) {
@@ -35,6 +35,7 @@ export function eventText(event) {
     case "tool.verification_finished": return data.reason;
     case "tool.readiness_changed": return `${sentence(data.previous)} to ${sentence(data.current).toLowerCase()}`;
     case "system.health_changed": return `${sentence(data.check)}: ${data.message}`;
+    case "auth.login_limited": return count(data.refused_attempts, "attempt");
     case "api.request_rejected": return data.reason;
     case "api.request_failed": return "Error: " + data.error_type;
     case "events.pruned": return count(data.removed, "event") + " removed";
