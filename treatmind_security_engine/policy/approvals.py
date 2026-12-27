@@ -97,6 +97,17 @@ class Authorization:
                 return "approved"
         return "standing" if operation in self.standing else None
 
+    def approvals_expired(self) -> bool:
+        """Whether it contained approvals and none can be used any more, because too much time has passed."""
+        with self._lock:
+            return bool(self._approvals) and all(time.monotonic() - item.created > APPROVAL_SECONDS for item in self._approvals)
+
+    def described(self) -> list[str]:
+        """What a person allowed for this assessment, for its log."""
+        with self._lock:
+            approved = [item.operation for item in self._approvals]
+        return [*(f"Approved once: {item}" for item in approved), *(f"Consent to send data to: {item}" for item in sorted(self.consents)), *(f"Requests accepted for: {item}" for item in sorted(self.acknowledged))]
+
     # ---- one-time use
     def use_approval(self, operation: str, digest: str) -> str | None:
         with self._lock:

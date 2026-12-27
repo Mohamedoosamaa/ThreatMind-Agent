@@ -14,6 +14,7 @@ import types
 from urllib.parse import urljoin, urlparse
 
 from ..core.base_scanner import BaseScanner
+from ..core.execution_monitor import run_program
 from ..core.result import ExecutionStatus, Finding, Severity, ToolExecution
 from ..core.tool_environment import for_program_of
 from ..targets import WebTarget
@@ -435,7 +436,7 @@ class WAFScanner(WebScanner):
             # Disable WAFW00F redirect following: only the authorized URL may be probed.
             with tempfile.TemporaryDirectory(prefix="treatmind-waf-") as directory:
                 output=os.path.join(directory,"result.json")
-                proc=subprocess.run([self._command(),"-r","-f","json","-o",output,self.target.identifier],capture_output=True,text=True,timeout=self.timeout,check=False,env=for_program_of(self))
+                proc=run_program([self._command(),"-r","-f","json","-o",output,self.target.identifier],timeout=self.timeout,env=for_program_of(self))
                 try:
                     with open(output,encoding="utf-8") as stream:raw=json.load(stream)
                 except (OSError,json.JSONDecodeError): raw={"output":proc.stdout[:2000],"returncode":proc.returncode}

@@ -120,13 +120,18 @@ const STATUS = {
   CREATED: ["Created", ""], VALIDATING: ["Checking target", "info"], PLANNING: ["Planning", "info"], CANCELLING: ["Cancelling", "warn"],
   CANCELLED: ["Cancelled", ""], INTERRUPTED: ["Interrupted", "bad"], HEALTHY: ["Healthy", "good"], DEGRADED: ["Degraded", "warn"],
   NOT_CONFIGURED: ["Not configured", ""], QUEUED: ["Queued", "info"], ALLOWED: ["Allowed", "good"], BLOCKED: ["Blocked", "warn"],
+  WAITING: ["Waiting", ""], PARTIALLY_COMPLETED: ["Partly completed", "warn"],
+  // Whether a tool can run here, and what a target got from it.
+  ready: ["Ready", "good"], needs_approval: ["Needs approval", "info"], needs_configuration: ["Needs configuration", "warn"], not_installed: ["Not installed", ""], unsupported: ["Not for this system", ""], unavailable: ["Not available", "warn"],
+  successful: ["Successful", "good"], partial: ["Partly", "warn"], not_approved: ["Not approved", "warn"], refused: ["Not allowed", ""], failed: ["Failed", "bad"], cancelled: ["Cancelled", ""], skipped: ["Skipped", "warn"],
+  observation: ["Observation", ""], potential_vulnerability: ["Potential", "warn"], strong_indication: ["Strong indication", "warn"], confirmed_vulnerability: ["Confirmed", "bad"],
   STARTED: ["Started", "info"], STOPPED: ["Stopped", ""], ACCEPTED: ["Accepted", "good"], REJECTED: ["Rejected", "warn"], PENDING: ["Waiting", ""],
 };
 export const statusText = (value) => (STATUS[value] || [sentence(value)])[0];
 export const badge = (value) => value ? h("span", { class: "badge " + (STATUS[value]?.[1] || "") }, statusText(value)) : "—";
 export const TEAMS = { red: "Red Team", blue: "Blue Team", shared: "Both teams" };
 const TARGET_TYPES = { ip: "IP address", pcap: "Packet capture", api: "Web API", auth: "Authentication settings", binary: "Executable file", artifact: "Suspicious file", log: "Log file", config: "Configuration file",
-  manifest: "Dependency list", certificate: "X.509 certificate", memory: "Memory image", host: "This machine", docker: "Container", web: "Web application", domain: "Domain name", interface: "Network interface", hostname: "Host name" };
+  manifest: "Dependency list", certificate: "X.509 certificate", memory: "Memory image", directory: "Folder", host: "This machine", docker: "Container", web: "Web application", domain: "Domain name", interface: "Network interface", hostname: "Host name" };
 export const targetType = (value) => TARGET_TYPES[value] || sentence(value);
 export const SEVERITIES = ["CRITICAL", "HIGH", "MEDIUM", "LOW", "INFORMATIONAL"];
 export const severity = (value) => h("span", { class: "severity " + value }, sentence(value));
@@ -150,6 +155,14 @@ export function duration(seconds) {
   if (seconds < 60) return seconds.toFixed(1) + " s";
   if (seconds < 3600) return Math.floor(seconds / 60) + " min " + Math.round(seconds % 60) + " s";
   return Math.floor(seconds / 3600) + " h " + Math.floor((seconds % 3600) / 60) + " min";
+}
+/** The time from ``since`` to ``until``. Without an end it counts on every second. */
+export function elapsed(since, until) {
+  const text = () => duration(Math.max(0, (new Date(until || Date.now()) - new Date(since)) / 1000)), node = h("span", {}, text());
+  if (!until) {
+    const clock = setInterval(() => { if (node.isConnected) node.textContent = text(); else clearInterval(clock); }, 1000);
+  }
+  return node;
 }
 export function bytes(value) {
   if (value === null || value === undefined) return "—";

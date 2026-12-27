@@ -95,6 +95,31 @@ def redact_secrets(value: Any, *, depth: int = 0, items: int = 200, text: int = 
     return "[redacted]" if _SECRET_TEXT.search(rendered) else rendered
 
 
+RAW_PART_BYTES = 45_000             # as JSON; one evidence record may have 64 KiB
+RAW_LINE_CHARACTERS = 4000
+MAXIMUM_RAW_PARTS = 64
+
+
+def raw_evidence_parts(item: Mapping[str, str]) -> list[dict[str, Any]]:
+    """What a tool wrote, cut into records. ``sha256`` belongs to the complete text; secrets are removed from the parts, which is then stated."""
+    from ..core.credentials import redact_text
+    text = item["text"]
+    clean = redact_text(text)
+    for match in {found.group() for found in _SECRET_TEXT.finditer(clean)}:
+        clean = clean.replace(match, "[redacted]")
+    pieces, size = [[]], 0
+    for line in (clean[start:start + RAW_LINE_CHARACTERS] for start in range(0, len(clean), RAW_LINE_CHARACTERS)):
+        length = len(json.dumps(line, ensure_ascii=False).encode("utf-8"))
+        if pieces[-1] and size + length > RAW_PART_BYTES:
+            pieces.append([])
+            size = 0
+        pieces[-1].append(line)
+        size += length
+    return [{"record": "raw output", "name": item["name"], "media_type": item["media_type"], "part": number, "parts": len(pieces), "sha256": hashlib.sha256(text.encode("utf-8")).hexdigest(),
+             "characters": len(text), "redacted": clean != text, "parts_not_stored": max(0, len(pieces) - MAXIMUM_RAW_PARTS),
+             "content": piece} for number, piece in enumerate(pieces[:MAXIMUM_RAW_PARTS], 1)]
+
+
 def execution_evidence(execution: Any) -> dict[str, Any]:
     """What one completed tool run reported, small and clean enough to persist."""
     base = {"scanner": execution.tool, "status": getattr(execution.status, "value", str(execution.status)),

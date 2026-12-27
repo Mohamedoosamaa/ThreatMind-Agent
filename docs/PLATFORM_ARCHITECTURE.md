@@ -101,7 +101,7 @@ before it is stored as evidence. Planner events record the decision and a reason
 
 ## System health
 
-Each part of the platform is checked every 15 seconds and is either required or optional.
+Each part of the platform is checked every 15 seconds and is either required or optional. How the check of the connection works is in [How an assessment works](ASSESSMENT_PLATFORM.md#connection-check-on-windows).
 
 | Overall status | Meaning |
 |---|---|
@@ -123,7 +123,7 @@ Each part of the platform is checked every 15 seconds and is either required or 
 `GET /api/v1/events/stream` needs the same authentication as every other request.
 
 - The event ID is the log position. After a disconnect the browser sends `Last-Event-ID` and receives what it missed.
-- `ready`, `heartbeat` (every 15 seconds), `gap` and `closing` are control messages. `gap` means that retention removed
+- `ready`, `heartbeat` (every 15 seconds), `gap`, `console` and `closing` are control messages. `console` says that execution logs have grown; the lines are then read from the log itself. `gap` means that retention removed
   events before the client could read them.
 - Streams read from the database by position, so a slow client uses no extra memory. A client that stops reading for 20
   seconds is disconnected. At most 16 streams run at once.
@@ -143,16 +143,18 @@ All paths start with `/api/v1/`. Errors have the form `{"error": "message"}`.
 | POST | `assessments/preview` | What would run, what asks, who receives what. Contacts nobody |
 | GET, POST | `assessments` | List, or start one, with the answers to a preview |
 | GET | `assessments/{id}` | Steps, decisions and coverage |
+| GET | `assessments/{id}/console?after=N`, `assessments/{id}/console/log` | Execution log after a line number, or as a text file |
 | POST | `assessments/{id}/cancel` | Ask it to stop |
 | POST | `assessments/{id}/reports` | Create a report |
 | GET | `assessments/{id}/reports/{format}` | Download a report |
+| POST | `assessments/preview`, `assessments` with `targets` | The same for 1 to 32 targets: `{"name", "objective", "concurrency", "targets": [...]}`; each target carries its own answers |
+| GET | `assessment-groups`, `assessment-groups/{id}` | Assessments of several targets, with the state of each one |
+| POST, GET | `assessment-groups/{id}/cancel`, `…/console`, `…/reports`, `…/reports/{format}` | As for one assessment, for all targets together |
 | GET | `target-types`, `evidence-files` | What an assessment may use |
 | GET | `findings`, `evidence`, `reports`, `events`, `events/stats` | Results and history |
 
 ## Known limits
 
-- A report can be created only while the process that ran the assessment is still running. Existing reports stay available.
-- Cancelling waits for the tool that is running now to finish.
-- An assessment stops at the first tool that fails.
+- Results of assessments from version 7.1 or earlier are not stored, so new reports of them are not possible.
 - The dashboard serves plain HTTP on the local machine only, and sessions end when it restarts.
 - One dashboard process per database. Network file systems are not supported.

@@ -12,6 +12,7 @@ import time
 from urllib.parse import urlparse
 
 from ..core.base_scanner import BaseScanner
+from ..core.execution_monitor import run_program
 from ..core.result import ExecutionStatus, Finding, Severity, ToolExecution
 from ..core.tool_environment import for_program_of
 from ..targets import DockerTarget, NetworkTarget
@@ -178,7 +179,7 @@ class DockerScanner(InfrastructureScanner):
             if host not in {"localhost","127.0.0.1","::1"} and host.casefold() not in allowed:return False,"CONFIG: Remote Docker endpoint host must be explicitly included in authorized scope."
         return True,""
     def _run(self,args):
-        return subprocess.run(["docker",*args],capture_output=True,text=True,timeout=self.timeout,check=False,env=for_program_of(self))
+        return run_program(["docker",*args],timeout=self.timeout,env=for_program_of(self),shown=lambda _line:False)
     def _json(self,args):
         result=self._run(args)
         if result.returncode!=0:raise RuntimeError("Docker CLI command failed")

@@ -273,5 +273,5 @@ def test_a_program_gets_no_foreign_key_even_without_a_process_of_its_own(full, t
 def test_an_outer_limit_never_cuts_off_the_tools_own_limit():
     scanner = NmapScanner(timeout=1800)
     scanner.initialize(NetworkTarget("127.0.0.1", "network", ["127.0.0.1"]))
-    assert _generous_deadline(scanner).timeout_seconds == 1830
+    assert _generous_deadline(scanner).timeout_seconds == 1860  # at least 30 s more than its own limit
     assert _generous_deadline(DockerScanner()).timeout_seconds == 120

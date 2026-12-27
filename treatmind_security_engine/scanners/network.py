@@ -5,7 +5,10 @@ import importlib.util
 import ipaddress
 import os
 import re
+import shlex
 import shutil
+import subprocess
+import tempfile
 import time
 from collections.abc import Mapping
 from collections import Counter
@@ -13,9 +16,13 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from ..core.base_scanner import BaseScanner
-from ..core.result import ExecutionStatus, Finding, Severity, ToolExecution
+from ..core.execution_monitor import note, run_program
+from ..core.result import ExecutionStatus, Finding, FindingKind, Severity, ToolExecution
 from ..core.scope_manager import ScopeManager
+from ..core.tool_environment import for_program_of
 from ..targets import CaptureTarget, IPAddressTarget, InterfaceTarget, NetworkTarget
+from .nmap_checks import CHECKS_BY_SCRIPT, KNOWN_VERSIONS, WEAKNESSES, Weakness, script_database, usable_checks
+from .nmap_output import read_extras
 
 
 class NetworkScanner(BaseScanner):
@@ -36,7 +43,18 @@ class NetworkScanner(BaseScanner):
         return ToolExecution(self.name, ExecutionStatus.COMPLETED, message, self.generate_findings(parsed), self._elapsed())
 
 
+# One probe with -T2 takes 0.4 s because of its pause; on Windows, a closed port took about twice as long (measured: 100 ports in 85 s).
+POLITE_SECONDS_PER_PORT = 0.9
+MAXIMUM_POLITE_PORTS = 1000
+MAXIMUM_PROCESS_SECONDS = 1800
+
+
 class NmapScanner(NetworkScanner):
+    """Nmap in one or more stages. Every stage is one start of the program with a fixed list of arguments.
+
+    Only the profile ``vulnerability`` runs scripts: first it looks for open ports, then it asks these ports for versions and
+    lets the reviewed checks of ``nmap_checks`` look at them.
+    """
     name = "nmap"
     supported_target_types = {"network", "ip"}
     profiles = {
@@ -44,11 +62,14 @@ class NmapScanner(NetworkScanner):
         "safe": "-sT -sV -T2 --top-ports 100",
         # Without version detection, which sends requests of its own to open ports.
         "connect": "-sT -T2 --top-ports 100",
-        # Explicit opt-in to all TCP ports, with connect/version detection and
-        # conservative timing. No NSE scripts, UDP scan, or evasion options.
-        "full_safe": "-sT -sV -T2 -p-",
+        # Explicit opt-in to all TCP ports. No scripts, UDP scan, or evasion options. With -T2, all ports would take more than seven hours.
+        "full_safe": "-sT -sV -T3 -p-",
         "custom": "-sT -sV -T2",
+        "vulnerability": "-sT -T3 --top-ports 100",
     }
+    PORT_SELECTION = {"discovery": "host discovery only", "safe": "top 100 TCP ports", "connect": "top 100 TCP ports", "full_safe": "TCP ports 1-65535",
+                      "vulnerability": "top 100 TCP ports"}
+    OPEN_PORTS = "<open ports of stage 1>"
 
     def __init__(self, profile=None, ports=None, timeout=None, host_timeout=None, max_hosts=None):
         self.profile = profile if profile is not None else os.getenv("TREATMIND_NMAP_PROFILE", "safe")
@@ -116,33 +137,34 @@ class NmapScanner(NetworkScanner):
     def own_time_limit(self):
         return float(self._timeouts()[0])
 
-    def _timeouts(self):
-        # python-nmap's timeout is a wall-clock deadline for the child process.
-        # --host-timeout is Nmap's per-host upper bound. Defaults scale by profile.
-        count = self._port_count() if self.profile == "custom" else 0
+    def _host_count(self):
         try:
-            host_count = min(ipaddress.ip_network(self.target.identifier, strict=False).num_addresses,
-                             self.max_hosts) if hasattr(self, "target") else 1
+            return min(ipaddress.ip_network(self.target.identifier, strict=False).num_addresses, self.max_hosts) if hasattr(self, "target") else 1
         except ValueError:
-            host_count = 1
-        additional_hosts = max(0, host_count - 1)
-        defaults = {
-            "discovery": (min(1800, 60 + additional_hosts), 30),
-            "safe": (min(1800, 120 + additional_hosts * 3), 120),
-            "connect": (min(1800, 120 + additional_hosts * 3), 120),
-            "full_safe": (min(1800, 900 + min(additional_hosts, 75) * 12), 600),
-        }
+            return 1
+
+    def _timing(self):
+        """Above some hundred ports, the pause of -T2 alone takes longer than a scan may run at all."""
+        return "-T3" if self.profile == "custom" and self._port_count() > MAXIMUM_POLITE_PORTS else None
+
+    def _timeouts(self):
+        """(whole run, one host) in seconds. The whole run includes every stage; ``--host-timeout`` is Nmap's own limit for a host.
+
+        The values follow from measurements: 100 ports took 41 s on Linux and 85 s on Windows, with version detection 99 s on Linux.
+        """
+        additional_hosts = max(0, self._host_count() - 1)
         if self.profile == "custom":
-            blocks = (count + 999) // 1000
-            process_default = min(1800, 120 + blocks * 30 + additional_hosts * min(10, blocks * 3))
-            host_default = min(process_default, 60 + ((count + 999) // 1000) * 20)
+            count = self._port_count()
+            host_default = int(330 + (count * POLITE_SECONDS_PER_PORT if count <= MAXIMUM_POLITE_PORTS else 900))
+            process_default = host_default + 30 + additional_hosts * 20
         else:
-            process_default, host_default = defaults[self.profile]
-        process_timeout = self.timeout if self.timeout is not None else process_default
+            host_default, per_host = {"discovery": (30, 1), "safe": (300, 20), "connect": (180, 20), "full_safe": (1500, 30), "vulnerability": (600, 60)}[self.profile]
+            process_default = {"discovery": 60, "vulnerability": 900}.get(self.profile, host_default + 30) + additional_hosts * per_host
+        process_timeout = self.timeout if self.timeout is not None else min(MAXIMUM_PROCESS_SECONDS, process_default)
         host_timeout = self.host_timeout if self.host_timeout is not None else min(host_default, process_timeout)
-        if not 1 <= process_timeout <= 1800:
+        if not 1 <= process_timeout <= MAXIMUM_PROCESS_SECONDS:
             raise ValueError("Nmap process timeout must be between 1 and 1800 seconds")
-        if not 1 <= host_timeout <= 1800:
+        if not 1 <= host_timeout <= MAXIMUM_PROCESS_SECONDS:
             raise ValueError("Nmap host timeout must be between 1 and 1800 seconds")
         if host_timeout > process_timeout:
             raise ValueError("Nmap host timeout cannot exceed the process timeout")
@@ -150,21 +172,44 @@ class NmapScanner(NetworkScanner):
 
     def scan_configuration(self):
         if self.profile not in self.profiles:
-            raise ValueError("profile must be 'discovery', 'safe', 'connect', 'full_safe', or 'custom'")
-        if self.profile == "custom":
-            ports = self.normalize_ports(self.ports)
-            arguments = f"{self.profiles[self.profile]} -p {ports}"
-            selection = ports
+            raise ValueError("profile must be 'discovery', 'safe', 'connect', 'full_safe', 'custom', or 'vulnerability'")
+        base = self.profiles[self.profile]
+        if self.profile == "custom" or (self.profile == "vulnerability" and self.ports not in (None, "")):
+            selection = self.normalize_ports(self.ports)
+            base = base.replace(" --top-ports 100", "")
+            arguments = f"{base.replace('-T2', self._timing() or '-T2')} -p {selection}"
         else:
             if self.ports not in (None, ""):
-                raise ValueError("--ports can only be used with --nmap-profile custom")
-            arguments = self.profiles[self.profile]
-            selection = {"discovery": "host discovery only", "safe": "top 100 TCP ports", "connect": "top 100 TCP ports", "full_safe": "TCP ports 1-65535"}[self.profile]
+                raise ValueError("--ports can only be used with --nmap-profile custom or vulnerability")
+            arguments, selection = base, self.PORT_SELECTION[self.profile]
         process_timeout, host_timeout = self._timeouts()
-        return {"profile": self.profile, "port_selection": selection, "arguments": arguments,
-                "target_host_count": min(ipaddress.ip_network(self.target.identifier, strict=False).num_addresses,
-                                          self.max_hosts) if hasattr(self, "target") else 1,
-                "process_timeout_seconds": process_timeout, "host_timeout_seconds": host_timeout}
+        configuration = {"profile": self.profile, "port_selection": selection, "arguments": arguments, "target_host_count": self._host_count(),
+                         "process_timeout_seconds": process_timeout, "host_timeout_seconds": host_timeout}
+        if self.profile == "vulnerability":
+            checks, refused = self._checks()
+            configuration.update(scripts=[item.script for item in checks], unavailable_scripts=refused)
+        return configuration
+
+    @staticmethod
+    def _checks():
+        program = shutil.which("nmap")
+        return usable_checks(script_database(program) if program else None)
+
+    def planned_stages(self):
+        """(name, arguments) of every start of Nmap, for the question before the run and for the run itself."""
+        configuration = self.scan_configuration()
+        limit = f"--host-timeout {configuration['host_timeout_seconds']}s"
+        stages = []
+        if self.profile == "vulnerability":
+            if self._host_count() > 1:
+                stages.append(("Find hosts", f"-n -sn -T3 {limit}"))
+            stages.append(("Find open ports", f"-n {configuration['arguments']} {limit}"))
+            if configuration["scripts"]:
+                stages.append(("Detect versions and check for vulnerabilities",
+                               f"-n -Pn -sT -sV -T3 -p {self.OPEN_PORTS} --script {','.join(configuration['scripts'])} {limit}"))
+        else:
+            stages.append(("Scan", f"-n {configuration['arguments']} {limit}"))
+        return stages
 
     def validate_target(self, target):
         super().validate_target(target)
@@ -182,47 +227,128 @@ class NmapScanner(NetworkScanner):
         if not shutil.which("nmap"): return False, "Nmap executable was not found on PATH. Install Nmap separately."
         return True, ""
 
+    # ---- running
+    def _scan(self, library, targets, arguments, seconds, limits):
+        """One start of Nmap. Returns (result of python-nmap, extras by address)."""
+        scanner = library.PortScanner()
+        if not callable(getattr(scanner, "analyse_nmap_xml_scan", None)):
+            # A wrapper or stand-in that only offers scan(). It cannot report its output while it runs.
+            try:
+                result = scanner.scan(hosts=targets, arguments=arguments, timeout=seconds)
+            except getattr(library, "PortScannerTimeout", ()) as exc:
+                raise _limit_reached(limits) from exc
+            return (result if isinstance(result, Mapping) or callable(getattr(result, "all_hosts", None)) else scanner), {}
+        with tempfile.TemporaryDirectory(prefix="treatmind-nmap-") as folder:
+            report = os.path.join(folder, "result.xml")
+            # -v and --stats-every change only what Nmap prints while it runs.
+            command = [shutil.which("nmap") or "nmap", *shlex.split(arguments), "-v", "--stats-every", "10s", "-oX", "./result.xml", *targets.split()]  # in ``folder``, so the command names no folder of this computer
+            try:
+                done = run_program(command, timeout=seconds, env=for_program_of(self), cwd=folder)
+            except subprocess.TimeoutExpired as exc:
+                raise _limit_reached(limits) from exc
+            try:
+                with open(report, encoding="utf-8", errors="replace") as stream:
+                    xml = stream.read()
+            except OSError:
+                xml = ""
+        if done.returncode != 0 or not xml.strip():
+            raise RuntimeError("Nmap ended with exit code %s: %s" % (done.returncode, " ".join((done.stderr or done.stdout).split())[-300:] or "no message"))
+        self._raw_evidence.append({"name": f"nmap-stage-{len(self._raw_evidence) + 1}.xml", "media_type": "application/xml", "text": xml})
+        extras = read_extras(xml)
+        return scanner.analyse_nmap_xml_scan(xml, done.stderr), extras
+
     def run_scan(self):
         self._start()
-        scan_started_at = datetime.now(timezone.utc).isoformat()
-        config = None
+        started = datetime.now(timezone.utc).isoformat()
+        config, commands, incomplete, result = None, [], [], None
+        self._raw_evidence = []
+
+        def details(**more):
+            values = {key: value for key, value in config.items() if key != "arguments"} if config else {}
+            if config:
+                values["scan_arguments"] = config["arguments"]
+            return {**values, "commands": commands, "started_at": started, "completed_at": datetime.now(timezone.utc).isoformat(), "evidence_mode": "tool_output",
+                    **({"incomplete": incomplete} if incomplete else {}), **more}
         try:
             self.validate_target(self.target)
             import nmap
-            scanner = nmap.PortScanner()
             config = self.scan_configuration()
-            # -n: no name lookups of the scanned addresses.
-            args = f"-n {config['arguments']} --host-timeout {config['host_timeout_seconds']}s"
-            try:
-                scan_result = scanner.scan(hosts=self.target.identifier, arguments=args,
-                                           timeout=config["process_timeout_seconds"])
-            except getattr(nmap, "PortScannerTimeout", ()) as exc:
-                raise TimeoutError(
-                    f"Nmap process exceeded {config['process_timeout_seconds']}s; "
-                    f"per-host Nmap limit was {config['host_timeout_seconds']}s"
-                ) from exc
-            # python-nmap's documented scan() API returns a nested dictionary.
-            # Keep compatibility with PortScanner-like test doubles/wrappers too.
-            source = scan_result if isinstance(scan_result, Mapping) or callable(getattr(scan_result, "all_hosts", None)) else scanner
-            result = self.parse_results(source)
+            end = time.monotonic() + config["process_timeout_seconds"]
+            limits = {"process": config["process_timeout_seconds"], "host": config["host_timeout_seconds"]}
+            targets = self.target.identifier
+            stages = self.planned_stages()
+            for number, (name, arguments) in enumerate(stages, 1):
+                if self.OPEN_PORTS in arguments:
+                    opened = sorted({port["port"] for host in result["hosts"] for port in host["ports"] if port["state"] == "open" and port["protocol"] == "tcp"})
+                    targets = " ".join(host["address"] for host in result["hosts"] if any(port["state"] == "open" for port in host["ports"]))
+                    if not opened:
+                        note("No open port was found, so there is nothing to check for vulnerabilities.")
+                        break
+                    arguments = arguments.replace(self.OPEN_PORTS, ",".join(map(str, opened)))
+                if len(stages) > 1:
+                    note(f"Stage {number} of {len(stages)}: {name}")
+                seconds = max(1.0, round(end - time.monotonic(), 1))
+                begun = time.monotonic()
+                try:
+                    raw, extras = self._scan(nmap, targets, arguments, seconds, limits)
+                except TimeLimitReached as exc:
+                    commands.append({"stage": name, "arguments": arguments, "seconds": round(time.monotonic() - begun, 3), "outcome": "time limit"})
+                    if result is None or not result["hosts"]:
+                        raise
+                    # What earlier stages found is complete and stays.
+                    incomplete.append({"part": name, "reason": str(exc), "limit": "process", "seconds": limits["process"]})
+                    break
+                commands.append({"stage": name, "arguments": arguments, "seconds": round(time.monotonic() - begun, 3), "outcome": "completed"})
+                parsed = self.parse_results(raw)
+                self._add_extras(parsed, extras, name, limits, incomplete)
+                if name == "Find hosts":
+                    targets = " ".join(host["address"] for host in parsed["hosts"] if host["state"] == "up") or targets
+                    if not any(host["state"] == "up" for host in parsed["hosts"]):
+                        result = parsed
+                        note("No host answered.")
+                        break
+                    continue
+                result = _merged(result, parsed)
+            given_up = [host["address"] for host in result["hosts"] if host.get("timed_out")]
+            if given_up and len(given_up) == len(result["hosts"]):
+                raise TimeLimitReached("host", limits["host"], f"Nmap gave up {', '.join(given_up[:5])} after its limit of {limits['host']} s for one host and discarded what it had found there")
+            if self.profile != "discovery" and not any(host["state"] == "up" for host in result["hosts"]):
+                # Nmap ends without an error then, but it looked at no port. That is no result about the target.
+                incomplete.append({"part": "Ports", "reason": "No host answered, so no port was examined. The target may be off, not reachable from here, or drop the packets"})
             self.raw_results = result
-            return ToolExecution(self.name, ExecutionStatus.COMPLETED, "Nmap scan completed.",
-                                 self.generate_findings(result), self._elapsed(),
-                                 details={**{key: value for key, value in config.items() if key != "arguments"},
-                                          "scan_arguments": config["arguments"],
-                                          "started_at": scan_started_at,
-                                          "completed_at": datetime.now(timezone.utc).isoformat(),
-                                          "evidence_mode": "tool_output"})
+            findings = self.generate_findings(result)
+            counted = sum(port["state"] == "open" for host in result["hosts"] for port in host["ports"])
+            message = "Nmap scan completed." if not incomplete else "Nmap scan completed in part: " + "; ".join(item["reason"] for item in incomplete)[:400]
+            return ToolExecution(self.name, ExecutionStatus.COMPLETED, message, findings, self._elapsed(),
+                                 details=details(open_ports=counted, hosts=len(result["hosts"]), scripts_with_answer=result.get("scripts_with_answer", []), script_errors=result.get("script_errors", []), results=_for_evidence(result)),
+                                 raw_evidence=self._raw_evidence)
+        except TimeLimitReached as exc:
+            return ToolExecution(self.name, ExecutionStatus.FAILED, f"Nmap scan failed: {exc}", duration_seconds=self._elapsed(),
+                                 details=details(limit_reached={"limit": exc.limit, "seconds": exc.seconds}), raw_evidence=self._raw_evidence)
         except Exception as exc:
-            failure_details = {key: value for key, value in config.items() if key != "arguments"} if config else {}
-            if config:
-                failure_details["scan_arguments"] = config["arguments"]
-            failure_details.update({"started_at": scan_started_at,
-                                    "completed_at": datetime.now(timezone.utc).isoformat(),
-                                    "evidence_mode": "tool_output"})
-            return ToolExecution(self.name, ExecutionStatus.FAILED,
-                                 f"Nmap scan failed: {type(exc).__name__}: {str(exc)[:180]}",
-                                 duration_seconds=self._elapsed(), details=failure_details)
+            return ToolExecution(self.name, ExecutionStatus.FAILED, f"Nmap scan failed: {type(exc).__name__}: {str(exc)[:300]}",
+                                 duration_seconds=self._elapsed(), details=details())
+
+    @staticmethod
+    def _add_extras(parsed, extras, stage, limits, incomplete):
+        """Mark hosts that Nmap gave up, and attach the answers of the scripts to their ports."""
+        errors = []
+        for host in parsed["hosts"]:
+            found = extras.get(host["address"])
+            if found is None:
+                continue
+            if found.timed_out:
+                host["timed_out"] = True
+                incomplete.append({"part": f"{stage} of {host['address']}", "limit": "host", "seconds": limits["host"],
+                                   "reason": f"Nmap gave up {host['address']} after its limit of {limits['host']} s for one host"})
+            if found.scripts:
+                host["script_answers"] = found.scripts
+                errors += [{"script": item.script, "port": item.port, "error": item.error} for item in found.scripts if item.error]
+        if errors:
+            parsed["script_errors"] = errors
+        scripts = sorted({item.script for host in extras.values() for item in host.scripts if item.script in CHECKS_BY_SCRIPT})
+        if scripts:
+            parsed["scripts_with_answer"] = scripts  # Nmap names a script only if it had something to say; "scripts" lists what was asked for
 
     def parse_results(self, scanner):
         parsed = {"target": self.target.identifier, "profile": self.profile, "hosts": [], "statistics": {}}
@@ -332,13 +458,170 @@ class NmapScanner(NetworkScanner):
             parsed["hosts"].append(host_data)
         return parsed
 
+    # ---- findings
     def generate_findings(self, parsed):
         findings = []
         for host in parsed.get("hosts", []):
             opened = [port for port in host["ports"] if port.get("state") == "open"]
             if opened:
-                findings.append(self._finding("Open network services observed", "Nmap reported open network services. Open ports are observations and do not by themselves establish a vulnerability.", {"address": host["address"], "ports": opened}, classification="observation"))
+                finding = self._finding("Open network services observed", "Nmap reported open network services. Open ports are observations and do not by themselves establish a vulnerability.",
+                                        {"address": host["address"], "ports": opened, "open_port_count": len(opened), "scan_profile": self.profile}, classification="observation")
+                finding.detection_method = "TCP connection to each port"
+                finding.verification_status = "Observed"
+                findings.append(finding)
+            findings += self._script_findings(host)
+            findings += self._version_findings(host, opened, {cve for item in findings for cve in [item.cve] if cve})
         return findings
+
+    def _script_findings(self, host):
+        findings = []
+        for answer in host.get("script_answers", []):
+            check = CHECKS_BY_SCRIPT.get(answer.script)
+            if check is None:
+                continue
+            service = next((port for port in host["ports"] if port["port"] == answer.port and port["protocol"] == answer.protocol), {})
+            for weakness in answer.weaknesses:
+                kind = _KINDS.get(weakness["state"].upper().split(" (")[0])
+                if kind is FindingKind.CONFIRMED and not check.direct:
+                    kind = FindingKind.STRONG_INDICATION
+                if kind is not None:
+                    findings.append(self._weakness_finding(host, answer, check, service, weakness, kind))
+            findings += self._setting_findings(host, answer, check, service)
+        return findings
+
+    def _place(self, host, answer, service):
+        evidence = {"address": host["address"], "script": answer.script}
+        if answer.port is not None:
+            evidence.update(port=answer.port, protocol=answer.protocol, service=service.get("name"))
+        return evidence, f"{host['address']}:{answer.port}" if answer.port is not None else host["address"]
+
+    def _weakness_finding(self, host, answer, check, service, weakness, kind):
+        cve = weakness["cves"][0] if weakness["cves"] else None
+        known = WEAKNESSES.get(cve or "", Weakness())
+        evidence, place = self._place(host, answer, service)
+        severity, source = _severity(known.cvss, weakness["risk_factor"])
+        evidence.update({"state": weakness["state"], "check_results": weakness["check_results"], "extra_information": weakness["extra"], "severity_source": source,
+                         "script_output": _part_about(answer, weakness)[:4000]})
+        if cve:
+            evidence.update(cve=cve, cve_source=weakness["cve_source"], related_cves=weakness["cves"][1:])
+        score, version, vector = known.cvss or (None, None, None)
+        return Finding(f"{weakness['title']} on {place}"[:300], weakness["description"] or check.about + ".", self.target.target_id, self.name, severity, evidence={key: value for key, value in evidence.items() if value not in (None, [], "")},
+                       recommendation=_ADVICE.get(answer.script, "Update the affected software or switch the affected function off, then run this check again."),
+                       confidence=0.95 if kind is FindingKind.CONFIRMED else 0.7, classification=kind.value, cwe=known.cwe, cve=cve, kind=kind.value,
+                       cvss_score=score, cvss_version=version, cvss_vector=vector, affected_product=service.get("product") or None, affected_version=service.get("version") or None,
+                       detection_method=f"Nmap script {answer.script}: {check.about}",
+                       verification_status={FindingKind.CONFIRMED: "Confirmed by an active check of the service", FindingKind.STRONG_INDICATION: "Indicated by an active check, not confirmed"}[kind],
+                       references=weakness["references"])
+
+    def _setting_findings(self, host, answer, check, service):
+        """Answers of scripts that report a setting and not a vulnerability with a number."""
+        output, found = answer.output.strip(), None
+        if answer.script == "http-trace" and output.startswith("TRACE is enabled"):
+            found = ("HTTP TRACE is enabled", "The web server answers TRACE requests and repeats their headers.", "Switch the TRACE method off.", Severity.LOW, "CWE-16")
+        elif answer.script == "sshv1" and "supports SSHv1" in output:
+            found = ("SSH protocol 1 is enabled", "The server accepts the outdated SSH protocol 1.", "Allow only SSH protocol 2.", Severity.HIGH, "CWE-327")
+        elif answer.script == "smb-protocols" and "NT LM 0.12" in output:
+            found = ("SMBv1 is enabled", "The server accepts SMBv1, which lacks protections of later versions.", "Switch SMBv1 off.", Severity.MEDIUM, "CWE-327")
+        if found is None:
+            return []
+        title, text, advice, severity, cwe = found
+        evidence, place = self._place(host, answer, service)
+        return [Finding(f"{title} on {place}", text, self.target.target_id, self.name, severity, evidence={**{key: value for key, value in evidence.items() if value}, "script_output": output[:2000]},
+                        recommendation=advice, confidence=0.95, classification="configuration_warning", cwe=cwe, affected_product=service.get("product") or None,
+                        affected_version=service.get("version") or None, detection_method=f"Nmap script {answer.script}: {check.about}", verification_status="Observed")]
+
+    def _version_findings(self, host, opened, already):
+        """Versions for which a weakness is documented. A banner proves neither the version nor the weakness."""
+        findings = []
+        if self.profile != "vulnerability":
+            return findings
+        for port in opened:
+            for item in KNOWN_VERSIONS:
+                if item.cve in already or (port.get("product") or "") != item.product or not re.fullmatch(item.version, (port.get("version") or "").split(" ")[0]):
+                    continue
+                known = WEAKNESSES.get(item.cve, Weakness())
+                score, version, vector = known.cvss or (None, None, None)
+                findings.append(Finding(
+                    f"{item.title} on {host['address']}:{port['port']}",
+                    f"The service says that it is {item.product} {port['version']}. {item.cve} is documented for this version. {item.condition} The weakness itself was not checked.".replace("  ", " "),
+                    self.target.target_id, self.name, Severity.MEDIUM,
+                    evidence={"address": host["address"], "port": port["port"], "protocol": port["protocol"], "service": port.get("name"), "product": port["product"], "version": port["version"],
+                              "cpe": port.get("cpe"), "cve": item.cve, "matched_by": "version in the banner only", "severity_source": "TreatMind: medium until it is verified"},
+                    recommendation=item.advice, confidence=0.4, classification=FindingKind.POTENTIAL.value, cwe=known.cwe, cve=item.cve, kind=FindingKind.POTENTIAL.value,
+                    cvss_score=score, cvss_version=version, cvss_vector=vector, affected_product=port["product"], affected_version=port["version"],
+                    detection_method="Version comparison", verification_status="Not verified", references=[f"https://nvd.nist.gov/vuln/detail/{item.cve}"]))
+        return findings
+
+
+class TimeLimitReached(TimeoutError):
+    """``limit``: ``process`` (the whole run) or ``host`` (Nmap's own limit for one host)."""
+
+    def __init__(self, limit, seconds, message):
+        super().__init__(message)
+        self.limit, self.seconds = limit, seconds
+
+
+def _limit_reached(limits):
+    return TimeLimitReached("process", limits["process"], f"TimeoutError: Nmap process exceeded {limits['process']}s; per-host Nmap limit was {limits['host']}s")
+
+
+def _part_about(answer, weakness):
+    """The part of the output that belongs to one weakness, if the script reported several."""
+    output = answer.output.strip()
+    places = sorted(place for item in answer.weaknesses if (place := output.find(item["title"])) >= 0)
+    start = output.find(weakness["title"])
+    if len(places) < 2 or start < 0:
+        return output
+    return output[start:next((place for place in places if place > start), None)].strip()
+
+
+def _for_evidence(result):
+    """Hosts and open ports for people. The complete XML is kept as evidence of its own."""
+    return [{"address": host["address"], "state": host["state"], "open_ports": [
+        {key: port[key] for key in ("port", "protocol", "name", "product", "version") if port.get(key)} for port in host["ports"] if port["state"] == "open"],
+        "checks": [{"script": item.script, "port": item.port, "result": "error" if item.error else "; ".join(f"{weakness['title']}: {weakness['state']}" for weakness in item.weaknesses) or "no weakness reported"}
+                   for item in host.get("script_answers", []) if item.script in CHECKS_BY_SCRIPT]} for host in result["hosts"][:256]]
+
+
+def _merged(before, now):
+    """A later stage knows more about a port than an earlier one. Ports that it did not look at stay."""
+    if before is None:
+        return now
+    later = {host["address"]: host for host in now["hosts"]}
+    hosts = []
+    for host in before["hosts"]:
+        newer = later.pop(host["address"], None)
+        if newer is not None and not (newer.get("timed_out") and not newer["ports"]):
+            seen = {(port["protocol"], port["port"]) for port in newer["ports"]}
+            newer["ports"] = sorted([*newer["ports"], *(port for port in host["ports"] if (port["protocol"], port["port"]) not in seen)], key=lambda port: (port["protocol"], port["port"]))
+            host = newer
+            host.pop("timed_out", None)  # reported as incomplete; the open ports of the stage before are known
+        hosts.append(host)
+    return {**before, **now, "hosts": [*hosts, *later.values()]}
+
+
+# What the states of Nmap's vulnerability library mean here. "NOT VULNERABLE" and unknown states give no finding.
+_KINDS = {"VULNERABLE": FindingKind.CONFIRMED, "LIKELY VULNERABLE": FindingKind.STRONG_INDICATION}
+_ADVICE = {
+    "ssl-heartbleed": "Update OpenSSL, then replace certificates and passwords, because they may have been read.",
+    "ssl-ccs-injection": "Update OpenSSL to a version without this weakness.",
+    "ssl-poodle": "Switch SSL 3.0 off and allow only TLS 1.2 or later.",
+    "ssl-dh-params": "Use groups of at least 2048 bits, and switch export and anonymous ciphers off.",
+    "ssl-known-key": "Create a new private key and certificate.",
+    "rsa-vuln-roca": "Create a new key with other software or updated firmware.",
+    "smb-vuln-ms17-010": "Install the Windows update MS17-010 and switch SMBv1 off.",
+    "http-vuln-cve2015-1635": "Install the Windows update MS15-034.",
+}
+
+
+def _severity(cvss, risk_factor):
+    """From the published CVSS score, else from the script. Without either it is medium, and the evidence says so."""
+    if cvss is not None:
+        score = cvss[0]
+        level = Severity.CRITICAL if score >= 9 and cvss[1] != "2.0" else Severity.HIGH if score >= 7 else Severity.MEDIUM if score >= 4 else Severity.LOW
+        return level, f"CVSS {cvss[1]} base score {score} of the NVD"
+    stated = {"critical": Severity.CRITICAL, "high": Severity.HIGH, "medium": Severity.MEDIUM, "low": Severity.LOW}.get((risk_factor or "").split(" ")[0].casefold())
+    return (stated, "Risk factor of the Nmap script") if stated else (Severity.MEDIUM, "Not published by the script or checked by TreatMind, so medium is assumed")
 
 
 class ScapyScanner(NetworkScanner):

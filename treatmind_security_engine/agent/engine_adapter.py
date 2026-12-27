@@ -6,6 +6,7 @@ from copy import deepcopy
 import inspect
 from typing import Iterable
 
+from ..core.base_scanner import BaseScanner
 from ..core.isolation import ScannerDeadline, isolation_available
 from ..engine import SecurityEngine
 from ..registry.service import ToolRegistry
@@ -33,6 +34,7 @@ class ToolSelection:
             validate_identifier(self.step_id, "step_id")
 
 
+OWN_LIMIT_MARGIN_SECONDS = 30.0
 # The rules' answers that concern one operation only. The rest of the assessment goes on without it.
 LEFT_OUT_CODES = frozenset({"operation_refused", "approval_required", "consent_required", "acknowledgement_required", "audit_missing"})
 
@@ -109,8 +111,27 @@ class EngineAdapter:
         availability = self.registry.availability(tool_id)
         return definition, availability
 
-    def run_assessment(self, target, selections: Iterable[ToolSelection], scope=None, *, assessment_id=None):
-        """Policy-check every selection before mapping it to the existing engine."""
+    def time_limit(self, trusted, target) -> float:
+        """Seconds after which the process of a tool is stopped.
+
+        It comes from the reviewed catalog. A tool that calculates a limit of its own for this target, such as Nmap, gets a little
+        longer than that, so that its own limit always ends first and the tool can say what happened. The reviewed maximum is never exceeded.
+        """
+        own = self._own_time_limit(trusted.scanner_id, target)
+        return float(min(trusted.maximum_timeout_seconds, max(trusted.default_timeout_seconds, (own + OWN_LIMIT_MARGIN_SECONDS) if own else 0)))
+
+    def _own_time_limit(self, scanner_id, target) -> float | None:
+        try:
+            scanner = next(iter(self.engine.plugin_manager.select([scanner_id]).compatible(target)), None)
+            if scanner is None or type(scanner).own_time_limit is BaseScanner.own_time_limit:
+                return None
+            scanner.initialize(target)
+            return scanner.own_time_limit()
+        except Exception:
+            return None  # the scan itself will report what is wrong with its settings
+
+    def run_assessment(self, target, selections: Iterable[ToolSelection], scope=None, *, assessment_id=None, monitor=None):
+        """Policy-check every selection before mapping it to the existing engine. ``monitor`` sees what the tools do while they run."""
         if not isinstance(target, BaseTarget):
             raise TypeError("target must be an existing TreatMind BaseTarget")
         if not isinstance(selections, (tuple, list)) or not selections:
@@ -184,8 +205,7 @@ class EngineAdapter:
             if scanner_id in scanner_ids:
                 raise ValueError(f"duplicate engine scanner selection: {scanner_id}")
             scanner_ids.append(scanner_id)
-            # The deadline comes from the trusted catalog, never from the caller.
-            deadlines[scanner_id] = ScannerDeadline(float(trusted.default_timeout_seconds))
+            deadlines[scanner_id] = ScannerDeadline(self.time_limit(trusted, execution_target))
         try:
             execution_target.validate()
             if (execution_target.target_id != context.target.target_id
@@ -199,6 +219,8 @@ class EngineAdapter:
         # The engine receives the owned snapshot itself; no caller-owned target or
         # separate mutable scope is passed across the boundary.
         options = {"deadlines": deadlines} if self._timeouts_enforced else {}
+        if monitor is not None and _engine_accepts(self.engine, "monitor"):
+            options["monitor"] = monitor
         if _engine_accepts(self.engine, "authorization"):
             rules = self._policy_engine.operation_rules
             if rules is None:

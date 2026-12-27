@@ -221,7 +221,7 @@ _FRONTEND_ASSETS = {
     "icon.svg": ("image/svg+xml", "icon.svg"),
     **{name: ("text/javascript; charset=utf-8", name) for name in (
         "app.js", "core.js", "charts.js", "live.js", "pages-overview.js", "pages-tools.js", "pages-assessments.js",
-        "pages-results.js", "pages-events.js", "preview.js", "page-key.js", "basic.js")},
+        "pages-results.js", "pages-events.js", "preview.js", "page-key.js", "basic.js", "console.js", "pages-groups.js", "target-form.js")},
 }
 
 # Browsers send a cookie to every port of this machine, so another local program can receive the session cookie. No setting
@@ -246,6 +246,9 @@ SECURITY_HEADERS = (
     ("Cross-Origin-Opener-Policy", "same-origin"),
     ("Cross-Origin-Resource-Policy", "same-origin"),
 )
+
+
+_REPORT_TYPES = {"json": "application/json", "html": "text/html", "csv": "text/csv", "pdf": "application/pdf"}
 
 
 def _same(supplied: str, expected: str) -> bool:
@@ -290,6 +293,8 @@ class _DashboardHTTPServer(ThreadingHTTPServer):
         self.live_streams = 0
         self.open_connections = set()
         self.unfinished: dict[Any, float] = {}  # connections whose request is not complete yet, oldest first
+        self.accepted_connections = 0
+        self.last_loop = time.monotonic()       # the loop that accepts connections sets it about twice a second
         self.guard: SignInGuard | None = None
         self.stream_slots = BoundedSemaphore(8)
         self.controller = controller
@@ -304,6 +309,7 @@ class _DashboardHTTPServer(ThreadingHTTPServer):
         with self.auth_lock:
             if len(self.unfinished) >= self.maximum_unfinished_requests:
                 self._drop(next(iter(self.unfinished)))
+            self.accepted_connections += 1
             self.open_connections.add(request)
             self.unfinished[request] = time.monotonic()
         super().process_request(request, client_address)
@@ -315,6 +321,7 @@ class _DashboardHTTPServer(ThreadingHTTPServer):
     def service_actions(self):
         """Called about twice a second. A client that sends its request too slowly loses its connection."""
         super().service_actions()
+        self.last_loop = time.monotonic()
         with self.auth_lock:
             limit = time.monotonic() - self.request_seconds
             for request in [item for item, started in self.unfinished.items() if started <= limit]:
@@ -358,6 +365,8 @@ class _DashboardHTTPServer(ThreadingHTTPServer):
             super().server_close()
         finally:
             try:
+                if self.platform is not None and self.platform.groups is not None:
+                    self.platform.groups.stop()
                 if self.controller is not None:
                     self.controller.close()
             finally:
@@ -966,6 +975,12 @@ def create_dashboard_server(database: str | Path, *, host: str = "127.0.0.1", po
                 if len(report) == 4 and report[0] == "assessments" and report[2] == "reports":
                     self._download_report(report[1], report[3])
                     return
+                if len(report) == 4 and report[0] == "assessment-groups" and report[2] == "reports":
+                    self._download_group_report(report[1], report[3])
+                    return
+                if len(report) == 4 and report[0] in ("assessments", "assessment-groups") and report[2:] == ["console", "log"]:
+                    self._download_log(api, report[0], report[1])
+                    return
                 self._json(200, api.get(parsed.path, values))
             except ApiError as exc:
                 self._json(exc.status, {"error": exc.message})
@@ -993,6 +1008,31 @@ def create_dashboard_server(database: str | Path, *, host: str = "127.0.0.1", po
                 raise ApiError(409, "The report file no longer matches its recorded hash, so it was not sent.") from None
             self._send(200, content, content_type,
                        (("Content-Disposition", f'attachment; filename="{assessment_id}.{report_format}"'),))
+
+        def _download_group_report(self, group_id: str, report_format: str) -> None:
+            from .platform_api import ApiError
+            platform = self.server.platform
+            if platform.groups is None:
+                raise ApiError(503, "Reports are not available on a read-only dashboard.")
+            validate_identifier(group_id, "group_id")
+            if report_format not in _REPORT_TYPES:
+                raise ApiError(404, "There is no such report format.")
+            try:
+                _, content = platform.group_report_bytes(group_id, report_format)
+            except (KeyError, OSError):
+                raise ApiError(404, "This report has not been generated, or its file was removed.") from None
+            except RuntimeError:
+                raise ApiError(409, "The report file no longer matches its recorded hash, so it was not sent.") from None
+            self._send(200, content, _REPORT_TYPES[report_format], (("Content-Disposition", f'attachment; filename="{group_id}.{report_format}"'),))
+
+        def _download_log(self, api, kind: str, identifier: str) -> None:
+            from .platform_api import ApiError
+            validate_identifier(identifier, "identifier")
+            try:
+                text = api.console_text(kind, identifier)
+            except KeyError:
+                raise ApiError(404, "The requested record does not exist.") from None
+            self._send(200, text.encode("utf-8"), "text/plain; charset=utf-8", (("Content-Disposition", f'attachment; filename="{identifier}.log"'),))
 
         def _platform_post(self, parsed) -> None:
             from .platform_api import ApiError
@@ -1471,6 +1511,8 @@ def main(argv: list[str] | None = None) -> int:
                     help="consent in advance to send data to one recipient, for example api.shodan.io; repeat for more")
     parser.add_argument("--own-service", action="append", default=[], metavar="HOST",
                     help="mark a service, DNS server or proxy as your own; it is still shown and recorded; repeat for more")
+    parser.add_argument("--maximum-active-assessments", type=int, default=2, choices=range(1, 9), metavar="1-8",
+                    help="how many targets may be assessed at the same time in total (default 2); more wait")
     parser.add_argument("--evidence-directory",
                     help="directory whose files may be assessed (logs, captures, binaries, configuration)")
     parser.add_argument("--allow-external-verification", action="store_true",
@@ -1531,7 +1573,7 @@ def main(argv: list[str] | None = None) -> int:
         planner = build_planner_from_environment(registry, execution_policy=execution_policy)
         adapter = EngineAdapter(registry, SecurityEngine(), execution_policy=execution_policy)
         runtime = AgentRuntime(lifecycle, planner, adapter)
-        controller = RuntimeDashboardController(runtime, report_output_dir=args.report_directory)
+        controller = RuntimeDashboardController(runtime, report_output_dir=args.report_directory, maximum_active_assessments=args.maximum_active_assessments)
         if isinstance(controller, _PLATFORM_CONTROLLER):
             controller.enable_platform_targets(args.evidence_directory)
             platform = PlatformService(args.database, registry, execution_policy, controller=controller,

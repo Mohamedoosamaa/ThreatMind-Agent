@@ -26,6 +26,7 @@ from ..policy.operation_risk import usual_answer
 from ..registry.dependency_manifest import tool_needs
 from ..registry.models import ToolAvailabilityState
 from ..registry.platform_catalog import tool_profile
+from ..registry.readiness import CATEGORIES, Readiness, explain, with_question
 from ..registry.service import ToolRegistry
 from ..verification.runner import CASES, environment_fingerprint, program_versions, system_build, tool_version
 from .platform_store import PlatformStore
@@ -98,7 +99,11 @@ class ToolCatalog:
                                              "dashboard with --enable-operation to allow it.")
         else:
             readiness, reason = "READY", "Installed and configured. " + permission["text"]
+        explained = with_question(explain(definition.tool_id, availability), permission["answer"], permission["text"])
+        if readiness == "DISABLED":
+            explained = Readiness("unavailable", reason)
         return {
+            "availability": explained.to_dict(),
             "tool_id": definition.tool_id, "name": definition.display_name, "description": definition.description,
             "team": profile.team.value if profile else "shared", "category": profile.function if profile else definition.category.value,
             "type": INTEGRATION_LABELS.get(profile.integration, profile.integration) if profile else "Custom",
@@ -193,6 +198,7 @@ class ToolCatalog:
                 "requires_configuration": count(configuration_status="REQUIRES_CONFIGURATION"),
                 "asks": sum(item["permission"]["answer"] != "run" for item in tools), "disabled_by_policy": count(policy_status="DISABLED"), "not_installed": count(installation_status="NOT_INSTALLED"),
                 "not_supported": count(installation_status="NOT_SUPPORTED"), "running": count(execution_status="RUNNING"),
+                "availability": {value: sum(item["availability"]["category"] == value for item in tools) for value in CATEGORIES},
                 "readiness": names("readiness_status"), "operational_statuses": names("operational_status"),
                 "categories": names("category")}
 

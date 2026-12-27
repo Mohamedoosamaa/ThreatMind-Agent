@@ -1,8 +1,7 @@
 import copy
 from datetime import datetime, timezone
 from .assessment import FindingCorrelator, FindingDeduplicator, FindingNormalizer, RiskAssessmentEngine
-from .base_scanner import attach_collected_details
-from .isolation import ScannerDeadline, isolation_available, run_scan_isolated
+from .isolation import ScannerDeadline, isolation_available, run_scan_here, run_scan_isolated
 from .result import AssessmentResult, ExecutionStatus, ToolExecution
 from .scope_manager import ScopeManager
 
@@ -16,7 +15,7 @@ class SecurityOrchestrator:
     result with status SKIPPED.
     """
 
-    def __init__(self, plugins, scope_manager=None, *, deadlines=None, authorization=None, audit=None, entry_point="library"):
+    def __init__(self, plugins, scope_manager=None, *, deadlines=None, authorization=None, audit=None, entry_point="library", monitor=None):
         """``deadlines`` maps scanner names to ``ScannerDeadline`` values.
 
         A scanner with a deadline runs in an isolated child process that is
@@ -32,6 +31,7 @@ class SecurityOrchestrator:
         self.authorization = authorization
         self.audit = audit
         self.entry_point = entry_point
+        self.monitor = monitor
 
     def _gate(self, assessment_id):
         from ..policy.approvals import CHECKED_BY_INTERNAL_POLICY
@@ -83,9 +83,9 @@ class SecurityOrchestrator:
                     continue
                 deadline = self.deadlines.get(scanner.name)
                 if gate is None:
-                    execution = run_scan_isolated(scanner, deadline) if deadline else attach_collected_details(scanner, scanner.run_scan())
+                    execution = run_scan_isolated(scanner, deadline, monitor=self.monitor) if deadline else run_scan_here(scanner, self.monitor)
                 else:
-                    execution = _run_admitted(gate, admission, scanner, target, deadline)
+                    execution = _run_admitted(gate, admission, scanner, target, deadline, self.monitor)
                 execution.tool = scanner.name
                 result.executions.append(execution)
             except Exception as exc:
@@ -153,7 +153,7 @@ def _admit(gate, scanner, target):
         return None, ToolExecution(scanner.name, ExecutionStatus.SKIPPED, str(exc)[:1000], details=details)
 
 
-def _run_admitted(gate, admission, scanner, target, deadline) -> ToolExecution:
+def _run_admitted(gate, admission, scanner, target, deadline, monitor=None) -> ToolExecution:
     from ..policy.audit import AuditError
     from .run_guard import Limit
     if admission is None:
@@ -171,13 +171,13 @@ def _run_admitted(gate, admission, scanner, target, deadline) -> ToolExecution:
         return _finished(admission, execution)
     try:
         if limit in (Limit.KERNEL, Limit.LIBRARY, Limit.BROWSER):
-            execution = run_scan_isolated(scanner, deadline or ScannerDeadline(_reviewed(scanner)[2]), limits=limits)
+            execution = run_scan_isolated(scanner, deadline or ScannerDeadline(_reviewed(scanner)[2]), limits=limits, monitor=monitor)
         else:
             scanner.apply_limits(limits)
             if deadline is None and isolation_available():
                 # Only its own process can start programs without the keys of all other tools.
                 deadline = _generous_deadline(scanner)
-            execution = run_scan_isolated(scanner, deadline) if deadline else attach_collected_details(scanner, scanner.run_scan())
+            execution = run_scan_isolated(scanner, deadline, monitor=monitor) if deadline else run_scan_here(scanner, monitor)
     except Exception as exc:
         execution = ToolExecution(scanner.name, ExecutionStatus.FAILED, str(exc))
     execution = _finished(admission, execution)
@@ -187,7 +187,7 @@ def _run_admitted(gate, admission, scanner, target, deadline) -> ToolExecution:
         second.scanner_options = {**(target.scanner_options or {}), scanner.name: {
             **(target.scanner_options or {}).get(scanner.name, {}), "_document": execution.details["specification_text"]}}
         scanner.initialize(second)
-        return _run_admitted(gate, None, scanner, second, deadline)
+        return _run_admitted(gate, None, scanner, second, deadline, monitor)
     return execution
 
 

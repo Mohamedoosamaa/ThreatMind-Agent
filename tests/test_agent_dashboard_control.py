@@ -13,7 +13,7 @@ from treatmind_security_engine.agent.runtime import AssessmentLifecycleManager, 
 from treatmind_security_engine.agent.web_dashboard import create_dashboard_server
 import treatmind_security_engine.agent.web_dashboard as web_dashboard
 import treatmind_security_engine.agent.engine_adapter as engine_adapter_module
-from treatmind_security_engine.core.result import AssessmentResult
+from treatmind_security_engine.core.result import AssessmentResult, ExecutionStatus, ToolExecution
 from treatmind_security_engine.engine import SecurityEngine
 from treatmind_security_engine.policy.engine import ExecutionPolicyConfig
 from treatmind_security_engine.registry.models import OperationalReadiness, ToolAvailability, ToolAvailabilityState
@@ -38,7 +38,7 @@ class RecordingEngine(SecurityEngine):
             self.entered.set()
         if self.release:
             self.release.wait(5)
-        return AssessmentResult(target.target_id, list(target.authorized_scope))
+        return AssessmentResult(target.target_id, list(target.authorized_scope), [ToolExecution(name, ExecutionStatus.COMPLETED) for name in scanners or ()])
 
 
 def _runtime(path, engine):
@@ -74,7 +74,7 @@ def test_dashboard_startup_shares_one_policy_config_with_independent_evaluators(
         return captured["adapter"]
 
     class Controller:
-        def __init__(self, runtime, *, report_output_dir):
+        def __init__(self, runtime, *, report_output_dir, maximum_active_assessments):
             captured["runtime"] = runtime
 
         def close(self):

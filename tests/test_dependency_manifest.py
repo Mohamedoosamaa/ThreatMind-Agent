@@ -12,8 +12,9 @@ from treatmind_security_engine.registry import dependency_manifest as m
 from treatmind_security_engine.registry.platform_catalog import TOOL_PROFILES, platform_probes
 
 ROOT = Path(__file__).resolve().parents[1]
-# Taken from the catalog before its package, program and setting names moved into the manifest.
-DEFINITIONS_BEFORE = "7f22b1dd8ea84e2974488c859f9a633aff4b3e701839357c5d817d3ec10bcfe4"
+# Taken from the catalog before its package, program and setting names moved into the manifest. Since then, one value was changed
+# on purpose: the longest time for Nmap, from 360 to 1860 seconds, because its own limit may be up to 1800.
+DEFINITIONS_BEFORE = "57eccfac7eb391f10cf6b2925e7e75e874f447e1ecc3dd698c9fb66a437e7adc"
 
 
 def facts():

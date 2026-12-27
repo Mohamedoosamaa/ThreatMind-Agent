@@ -2,13 +2,15 @@ import { get } from "./core.js";
 import { pageHeaders, signInAgain } from "./page-key.js";
 
 // One shared connection to the event stream. It is read with fetch, because EventSource cannot send the headers of the console.
-const listeners = new Set(), watchers = new Set();
+const listeners = new Set(), watchers = new Set(), readers = new Set();
 const BUFFER = 500, SILENCE_MS = 45000;
 let source = null, position = null, retry = 0, retryTimer, silenceTimer;
 export const recent = [];
 export const connection = { state: "connecting", since: null, lastMessage: null, missed: null };
 
 export const onEvent = (callback) => { listeners.add(callback); return () => listeners.delete(callback); };
+/** Execution logs that have grown: {assessment or group ID: number of the newest line}, or null after an interruption. */
+export const onConsole = (callback) => { readers.add(callback); return () => readers.delete(callback); };
 export const onConnection = (callback) => { watchers.add(callback); callback(connection); return () => watchers.delete(callback); };
 
 function setState(state) {
@@ -36,9 +38,10 @@ const HANDLERS = {
     retry = 0;
     heard();
     setState("live");
-    if (returning) listeners.forEach((callback) => callback(null)); // refresh what may have changed meanwhile
+    if (returning) { listeners.forEach((callback) => callback(null)); readers.forEach((callback) => callback(null)); } // refresh what may have changed meanwhile
   },
   heartbeat(data) { position = String(data.position); heard(); },
+  console(data) { heard(); readers.forEach((callback) => callback(data.assessments)); },
   gap(data) { connection.missed = data; watchers.forEach((callback) => callback(connection)); },
   closing(data) { if (data.reason === "session_ended") signInAgain(); else setState("reconnecting"); },
   message(event) {

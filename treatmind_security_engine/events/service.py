@@ -147,6 +147,8 @@ class EventService:
         self._changed = Condition()
         self._generation = 0
         self._closed = self._released = False
+        self._signals: dict[str, int] = {}      # latest number for each name; kept in memory only
+        self._signal_version = 0
         self._connection = sqlite3.connect(self.database, timeout=timeout_seconds, check_same_thread=False,
                                            isolation_level=None)
         try:
@@ -187,6 +189,21 @@ class EventService:
         with self._changed:
             self._generation += 1
             self._changed.notify_all()
+
+    def signal(self, name: str, value: int) -> None:
+        """Wake every stream because something outside the event log has grown, such as the console of an assessment. Nothing is stored."""
+        with self._changed:
+            self._signals.pop(name, None)
+            self._signals[name] = value
+            while len(self._signals) > 256:
+                self._signals.pop(next(iter(self._signals)))
+            self._signal_version += 1
+            self._generation += 1
+            self._changed.notify_all()
+
+    def signals(self) -> tuple[int, dict[str, int]]:
+        with self._changed:
+            return self._signal_version, dict(self._signals)
 
     # ---- reading
     @staticmethod
@@ -249,14 +266,16 @@ class EventService:
         pruned = self._rows("SELECT value FROM event_log_meta WHERE name='pruned_through'")
         return {"count": count, "last": last, "pruned_through": int(pruned[0][0]) if pruned else 0}
 
-    def wait(self, after: int, timeout: float) -> bool:
-        """Block until an event beyond ``after`` exists. False on timeout or shutdown."""
+    def wait(self, after: int, timeout: float, signal_version: int | None = None) -> bool:
+        """Block until an event beyond ``after`` exists, or a signal newer than ``signal_version``. False on timeout or shutdown."""
         deadline = monotonic() + timeout
         while True:
             with self._changed:
                 seen = self._generation
                 if self._closed or self._released:
                     return False
+                if signal_version is not None and self._signal_version != signal_version:
+                    return True
             if self._rows("SELECT EXISTS(SELECT 1 FROM event_log WHERE log_id>?)", (after,))[0][0]:
                 return True
             remaining = deadline - monotonic()

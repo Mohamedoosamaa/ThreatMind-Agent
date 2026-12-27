@@ -136,14 +136,15 @@ def test_nmap_full_safe_profile_is_explicit_opt_in(monkeypatch):
     full=NmapScanner(profile="full_safe");full.initialize(NetworkTarget("192.0.2.103","network",["192.0.2.103"]))
     assert full.run_scan().status is ExecutionStatus.COMPLETED
     assert captured["hosts"]=="192.0.2.103"
-    assert "-sT -sV -T2 -p-" in captured["arguments"]
+    assert "-sT -sV -T3 -p-" in captured["arguments"]  # -T2 pauses 0.4 s for each port, which is more than 7 hours for all of them
     assert "--script" not in captured["arguments"] and "-sU" not in captured["arguments"]
 
 
 @pytest.mark.parametrize("profile, expected", [
     ("discovery", "-sn -T2"),
     ("safe", "-sT -sV -T2 --top-ports 100"),
-    ("full_safe", "-sT -sV -T2 -p-"),
+    ("connect", "-sT -T2 --top-ports 100"),  # known to work on Windows, so it stays exactly like this
+    ("full_safe", "-sT -sV -T3 -p-"),
 ])
 def test_nmap_profiles_have_expected_conservative_configuration(profile, expected):
     config = NmapScanner(profile=profile).scan_configuration()

@@ -223,7 +223,7 @@ def _watch_cloud_internal(draft: _Draft, tool_id: str, target) -> None:
         draft.reasons.append(CLOUD_INTERNAL_RISK)
         draft.acknowledge = None
         return
-    names = {host for host in hosts if host and not name_resolution.is_address(host)}
+    names = {host for host in hosts if host and not name_resolution.is_address(host) and not name_resolution.is_network(host)}
     if not names or any(item.kind == "proxy" for item in draft.recipients):
         return  # behind a proxy, only the proxy looks the name up
 
@@ -307,12 +307,19 @@ def _describe_nmap(draft: _Draft, tool_id: str, target, environment) -> None:
         raise OperationRefused(str(exc)) from None
     arguments = f"-n {configuration['arguments']} {target.identifier}"
     draft.settings["arguments"] = arguments
+    draft.settings["commands"] = [f"nmap {stage} {target.identifier}" for _, stage in scanner.planned_stages()]
+    draft.settings["time_limits"] = {"whole_run_seconds": configuration["process_timeout_seconds"], "one_host_seconds": configuration["host_timeout_seconds"]}
     draft.reasons.append(f"Nmap is limited only by its arguments: {arguments}. TreatMind cannot block other traffic from this program.")
+    if configuration["profile"] == "vulnerability":
+        if not configuration["scripts"]:
+            raise OperationRefused("The installed Nmap offers none of the reviewed vulnerability checks. " + next(iter(configuration["unavailable_scripts"].values()), ""))
+        draft.reasons.append(f"It runs {len(configuration['scripts'])} reviewed checks of Nmap against the open ports: {', '.join(configuration['scripts'])}. They send requests that show a weakness, "
+                             "but do not exploit it, guess passwords or ask an outside service.")
     addresses = configuration["target_host_count"]
-    ports = {"discovery": 0, "safe": 100, "connect": 100, "full_safe": 65535}.get(configuration["profile"])
+    ports = {"discovery": 0, "safe": 100, "connect": 100, "full_safe": 65535, "vulnerability": 100 if scanner.ports in (None, "") else None}.get(configuration["profile"])
     if ports is None:
         ports = scanner._port_count()
-    if "-sV" in configuration["arguments"]:
+    if "-sV" in configuration["arguments"] or configuration["profile"] == "vulnerability":
         draft.reasons.append("Version detection sends requests to open ports, web requests such as POST included.")
     if addresses > MAXIMUM_ADDRESSES:
         draft.reasons.append(f"It covers {addresses} addresses.")
@@ -329,6 +336,9 @@ def _describe_host_protocol(draft: _Draft, tool_id: str, target, environment) ->
         raise OperationRefused("The target must be one IP address.")
     host, port = str(network.network_address), 0
     if tool_id == "impacket":
+        if "smb" not in {str(item).casefold() for item in getattr(target, "available_services", ())}:
+            raise OperationRefused("The target does not name SMB as one of its services. Say so in the options of the target (dashboard), with --enable-smb (command line), "
+                                   "or in available_services (Python), if you are authorized to check SMB there.")
         try:
             port = int(environment.get("TREATMIND_SMB_PORT") or 445)
         except ValueError:

@@ -15,8 +15,10 @@ from pathlib import Path
 from threading import RLock
 from typing import Any, Iterable
 
+from ..core.assessment import ConfidenceAssessor, origin_of
 from ..events.service import append_system_event, ensure_event_log
 from ..events.models import EventSeverity
+from .console import limit_text
 from .evidence import redact_secrets
 from .schemas import validate_identifier
 
@@ -37,7 +39,25 @@ _SCHEMA = (
          verification_id INTEGER PRIMARY KEY AUTOINCREMENT, tool_id TEXT NOT NULL, outcome TEXT NOT NULL,
          environment TEXT NOT NULL, finished_at TEXT NOT NULL, result_json TEXT NOT NULL)""",
     "CREATE INDEX IF NOT EXISTS tool_verifications_tool ON tool_verifications(tool_id,verification_id)",
+    # kind: info, success, warning, error, command or output. The number gives the order.
+    """CREATE TABLE IF NOT EXISTS console_lines(
+         line_id INTEGER PRIMARY KEY AUTOINCREMENT, assessment_id TEXT NOT NULL, step_id TEXT, tool_id TEXT, timestamp TEXT NOT NULL,
+         kind TEXT NOT NULL, stream TEXT, text TEXT NOT NULL, data_json TEXT)""",
+    "CREATE INDEX IF NOT EXISTS console_lines_assessment ON console_lines(assessment_id,line_id)",
+    # What newer findings contain beyond the columns above: kind, CVSS, product, method, references, confidence.
+    "CREATE TABLE IF NOT EXISTS finding_details(assessment_id TEXT NOT NULL, finding_id TEXT NOT NULL, data_json TEXT NOT NULL, PRIMARY KEY(assessment_id,finding_id))",
+    # The cleaned content of the report, so that a report can be made after a restart too.
+    """CREATE TABLE IF NOT EXISTS assessment_groups(
+         group_id TEXT PRIMARY KEY, name TEXT NOT NULL, objective TEXT NOT NULL, state TEXT NOT NULL, concurrency INTEGER NOT NULL, created_at TEXT NOT NULL, ended_at TEXT)""",
+    """CREATE TABLE IF NOT EXISTS assessment_group_targets(
+         group_id TEXT NOT NULL REFERENCES assessment_groups(group_id), position INTEGER NOT NULL, target_type TEXT NOT NULL, identifier TEXT NOT NULL, scope_json TEXT NOT NULL,
+         objective TEXT NOT NULL, options_json TEXT NOT NULL, state TEXT NOT NULL, assessment_id TEXT, reason TEXT, PRIMARY KEY(group_id,position))""",
+    "CREATE INDEX IF NOT EXISTS assessment_group_targets_assessment ON assessment_group_targets(assessment_id)",
+    "CREATE TABLE IF NOT EXISTS assessment_group_reports(group_id TEXT NOT NULL, format TEXT NOT NULL, file_name TEXT NOT NULL, sha256 TEXT NOT NULL, byte_size INTEGER NOT NULL, created_at TEXT NOT NULL, PRIMARY KEY(group_id,format))",
+    "CREATE TABLE IF NOT EXISTS assessment_results(assessment_id TEXT PRIMARY KEY, created_at TEXT NOT NULL, sha256 TEXT NOT NULL, risk_score REAL, data_json TEXT NOT NULL)",
 )
+MAXIMUM_CONSOLE_LINES = 50_000      # for each assessment
+MAXIMUM_RESULT_BYTES = 32 * 1024 * 1024
 _VERIFICATION_STATUS = {"VERIFIED": "OPERATIONAL", "FAILED": "FAILED", "SKIPPED": "NOT_VERIFIED"}
 
 
@@ -114,9 +134,174 @@ class PlatformStore:
                  float(item.confidence), str(item.classification)[:100], str(redact_secrets(item.recommendation))[:4000],
                  item.cwe, item.cve, json.dumps(redact_secrets(item.evidence, items=50, text=1000), ensure_ascii=False)[:65536],
                  item.timestamp) for item in execution.findings]
+        details = execution.details if isinstance(getattr(execution, "details", None), dict) else {}
+        more = [(assessment_id, item.finding_id, json.dumps(redact_secrets({
+            "kind": item.kind, "cvss_score": item.cvss_score, "cvss_version": item.cvss_version, "cvss_vector": item.cvss_vector, "affected_product": item.affected_product,
+            "affected_version": item.affected_version, "detection_method": item.detection_method, "verification_status": item.verification_status, "references": item.references[:20],
+            "confidence_explained": ConfidenceAssessor().explain(item.confidence, item.evidence, getattr(execution.status, "value", str(execution.status)),
+                                                                 origin_of(tool_id, details.get("evidence_mode"), item.evidence.get("evidence_mode")), item.classification)}), ensure_ascii=False))
+                for item in execution.findings]
         if rows:
-            self._write(lambda connection: connection.executemany(
-                "INSERT OR IGNORE INTO findings VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)", rows))
+            def store(connection):
+                connection.executemany("INSERT OR IGNORE INTO findings VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)", rows)
+                connection.executemany("INSERT OR IGNORE INTO finding_details VALUES(?,?,?)", more)
+            self._write(store)
+
+    def add_console_lines(self, lines: list[tuple]) -> dict[str, int]:
+        """(assessment, step, tool, time, kind, stream, text, data) for each line. Returns the newest number for each assessment."""
+        def store(connection):
+            latest: dict[str, int] = {}
+            for assessment_id, step_id, tool_id, moment, kind, stream, text, data in lines:
+                latest[assessment_id] = connection.execute(
+                    "INSERT INTO console_lines(assessment_id,step_id,tool_id,timestamp,kind,stream,text,data_json) VALUES(?,?,?,?,?,?,?,?)",
+                    (assessment_id, step_id, tool_id, moment, kind, stream, str(text)[:4096], json.dumps(redact_secrets(data)) if data else None)).lastrowid
+            for assessment_id in latest:
+                extra = connection.execute("SELECT line_id FROM console_lines WHERE assessment_id=? ORDER BY line_id DESC LIMIT 1 OFFSET ?", (assessment_id, MAXIMUM_CONSOLE_LINES)).fetchone()
+                if extra is not None:
+                    connection.execute("DELETE FROM console_lines WHERE assessment_id=? AND line_id<=? AND kind='output'", (assessment_id, extra[0]))
+            return latest
+        return self._write(store)
+
+    def console(self, assessment_id: str, *, after: int = 0, limit: int = 1000) -> dict[str, Any]:
+        """Lines after a number, in order. ``more`` says whether to ask again."""
+        if not self._rows("SELECT 1 FROM assessments WHERE assessment_id=?", (assessment_id,)):
+            raise KeyError(assessment_id)
+        return {"assessment_id": assessment_id, **self._console_lines([assessment_id], after, limit)}
+
+    def _console_lines(self, ids: list[str], after: int, limit: int) -> dict[str, Any]:
+        rows = self._rows(f"SELECT line_id,assessment_id,step_id,tool_id,timestamp,kind,stream,text,data_json FROM console_lines WHERE assessment_id IN ({','.join('?' * len(ids))}) AND line_id>? "
+                          "ORDER BY line_id LIMIT ?", (*ids, after, limit + 1))
+        items = [{**{key: row[key] for key in row.keys() if key != "data_json"}, "data": json.loads(row["data_json"]) if row["data_json"] else None} for row in rows[:limit]]
+        return {"items": items, "next_after": items[-1]["line_id"] if items else after, "more": len(rows) > limit}
+
+    # ---- groups of targets
+    def create_group(self, group_id: str, name: str, objective: str, concurrency: int, targets: list[tuple]) -> None:
+        def store(connection):
+            connection.execute("INSERT INTO assessment_groups VALUES(?,?,?,'RUNNING',?,?,NULL)", (group_id, str(redact_secrets(name)), str(redact_secrets(objective))[:2000], concurrency, _now()))
+            connection.executemany("INSERT INTO assessment_group_targets VALUES(?,?,?,?,?,?,?,'WAITING',NULL,NULL)", [
+                (group_id, position, target_type, str(redact_secrets(identifier))[:2048], json.dumps(redact_secrets(list(scope)), ensure_ascii=False), str(redact_secrets(goal))[:2000], json.dumps(redact_secrets(options), ensure_ascii=False))
+                for position, target_type, identifier, scope, goal, options in targets])
+        self._write(store)
+
+    def update_group_target(self, group_id: str, position: int, *, state: str, assessment_id: str | None = None, reason: str | None = None) -> None:
+        self._write(lambda connection: connection.execute(
+            "UPDATE assessment_group_targets SET state=?,assessment_id=COALESCE(?,assessment_id),reason=? WHERE group_id=? AND position=?", (state, assessment_id, reason, group_id, position)))
+
+    def finish_group(self, group_id: str, state_of) -> str:
+        def store(connection):
+            state = state_of([row[0] for row in connection.execute("SELECT state FROM assessment_group_targets WHERE group_id=?", (group_id,))])
+            connection.execute("UPDATE assessment_groups SET state=?,ended_at=? WHERE group_id=?", (state, _now(), group_id))
+            return state
+        return self._write(store)
+
+    def recover_groups(self) -> int:
+        """After a restart: targets that were waiting never started; running ones have the state that the runtime recorded for them."""
+        def store(connection):
+            groups = [row[0] for row in connection.execute("SELECT group_id FROM assessment_groups WHERE state='RUNNING'")]
+            for group_id in groups:
+                active = connection.execute("SELECT COUNT(*) FROM assessment_group_targets g JOIN assessments a ON a.assessment_id=g.assessment_id WHERE g.group_id=? AND a.state IN "
+                                            "('CREATED','VALIDATING','PLANNING','READY','RUNNING','CANCELLING')", (group_id,)).fetchone()[0]
+                if active:
+                    continue  # another running TreatMind owns it
+                connection.execute("UPDATE assessment_group_targets SET state='SKIPPED',reason='TreatMind stopped before this target started.' WHERE group_id=? AND state='WAITING'", (group_id,))
+                connection.execute("UPDATE assessment_group_targets SET state=COALESCE((SELECT a.state FROM assessments a WHERE a.assessment_id=assessment_group_targets.assessment_id),'INTERRUPTED'),"
+                                   "reason='TreatMind stopped while this target was assessed.' WHERE group_id=? AND state='RUNNING'", (group_id,))
+                connection.execute("UPDATE assessment_groups SET state='INTERRUPTED',ended_at=? WHERE group_id=?", (_now(), group_id))
+            return len(groups)
+        return self._write(store)
+
+    def _group_target(self, row) -> dict[str, Any]:
+        value = dict(row)
+        value["scope"], value["options"] = json.loads(value.pop("scope_json")), json.loads(value.pop("options_json"))
+        return value
+
+    def groups(self, *, limit: int = 25, offset: int = 0, search: str | None = None) -> dict[str, Any]:
+        where, values = "", []
+        if search:
+            where = (" WHERE instr(lower(g.name),?) OR instr(lower(g.group_id),?) OR EXISTS(SELECT 1 FROM assessment_group_targets t WHERE t.group_id=g.group_id AND instr(lower(t.identifier),?))")
+            values = [search.casefold()] * 3
+        total = self._rows("SELECT COUNT(*) FROM assessment_groups g" + where, values)[0][0]
+        rows = self._rows("SELECT * FROM assessment_groups g" + where + " ORDER BY created_at DESC,group_id LIMIT ? OFFSET ?", (*values, limit, offset))
+        return {"items": [self.group(row["group_id"]) for row in rows], "total": total, "limit": limit, "offset": offset}
+
+    def group(self, group_id: str) -> dict[str, Any]:
+        """The group with the present state and numbers of every target."""
+        rows = self._rows("SELECT * FROM assessment_groups WHERE group_id=?", (group_id,))
+        if not rows:
+            raise KeyError(group_id)
+        value = {**dict(rows[0]), "targets": []}
+        totals = {"tools_executed": 0, "findings": 0, "evidence": 0}
+        severities, coverage = {name: 0 for name in SEVERITIES}, {}
+        scores = []
+        for row in self._rows("SELECT position,target_type,identifier,scope_json,objective,options_json,state,assessment_id,reason FROM assessment_group_targets WHERE group_id=? ORDER BY position", (group_id,)):
+            item = {**self._group_target(row), "assessment_state": None, "steps_total": None, "steps_finished": 0, "findings": 0, "evidence": 0, "risk_score": None, "severity_counts": None, "coverage": None, "running_tool": None, "running_since": None, "running_step": None,
+                    "started_at": None, "ended_at": None}
+            if item["assessment_id"]:
+                try:
+                    found = self.assessment(item["assessment_id"])
+                except KeyError:
+                    found = None
+                if found:
+                    summary = (found["coverage"] or {}).get("summary")
+                    item.update(assessment_state=found["state"], steps_total=found["steps_total"], steps_finished=found["steps_finished"], findings=found["finding_count"], evidence=found["evidence_count"],
+                                risk_score=found["risk_score"], severity_counts=found["severity_counts"], coverage=summary, started_at=found["started_at"], ended_at=found["ended_at"])
+                    running = next((step for step in found["steps"] if step["status"] == "RUNNING"), None) if found["state"] in ("RUNNING", "CANCELLING") else None
+                    if running:
+                        item.update(running_tool=running["tool_id"], running_since=running["started_at"], running_step=running["step_id"])
+                    totals["tools_executed"] += sum(step["status"] in ("COMPLETED", "FAILED", "CANCELLED") for step in found["steps"])
+                    totals["findings"] += found["finding_count"]
+                    totals["evidence"] += found["evidence_count"]
+                    severities = {name: severities[name] + found["severity_counts"][name] for name in SEVERITIES}
+                    if found["risk_score"] is not None:
+                        scores.append(found["risk_score"])
+                    for name, number in (summary or {}).items():
+                        if isinstance(number, int) and not isinstance(number, bool):
+                            coverage[name] = coverage.get(name, 0) + number
+            value["targets"].append(item)
+        states = [item["state"] for item in value["targets"]]
+        value.update(totals=totals, severity_counts=severities, target_states={name: states.count(name) for name in dict.fromkeys(states)},
+                     highest_risk=max(scores, default=None), coverage={**coverage, "complete": bool(value["targets"]) and all((item["coverage"] or {}).get("complete") for item in value["targets"])} if coverage else None)
+        return value
+
+    def group_of(self, assessment_id: str) -> dict[str, Any] | None:
+        rows = self._rows("SELECT g.group_id,g.name,t.position FROM assessment_group_targets t JOIN assessment_groups g ON g.group_id=t.group_id WHERE t.assessment_id=?", (assessment_id,))
+        return dict(rows[0]) if rows else None
+
+    def group_console(self, group_id: str, *, after: int = 0, limit: int = 1000) -> dict[str, Any]:
+        """The lines of the group and of all its targets in the order in which they were written."""
+        ids = [group_id, *(row[0] for row in self._rows("SELECT assessment_id FROM assessment_group_targets WHERE group_id=? AND assessment_id IS NOT NULL", (group_id,)))]
+        if not self._rows("SELECT 1 FROM assessment_groups WHERE group_id=?", (group_id,)):
+            raise KeyError(group_id)
+        return {"group_id": group_id, **self._console_lines(ids, after, limit)}
+
+    def save_group_report(self, group_id: str, kind: str, file_name: str, content: bytes) -> None:
+        self._write(lambda connection: connection.execute("INSERT OR REPLACE INTO assessment_group_reports VALUES(?,?,?,?,?,?)",
+                                                          (group_id, kind, file_name, "sha256:" + hashlib.sha256(content).hexdigest(), len(content), _now())))
+
+    def group_report(self, group_id: str, kind: str) -> dict[str, Any]:
+        rows = self._rows("SELECT * FROM assessment_group_reports WHERE group_id=? AND format=?", (group_id, kind))
+        if not rows:
+            raise KeyError("report has not been generated")
+        return dict(rows[0])
+
+    def save_result(self, assessment_id: str, data: dict[str, Any]) -> None:
+        """``data`` is the content of the JSON report, which is already cleaned."""
+        content = json.dumps(data, ensure_ascii=False, sort_keys=True, default=str)
+        if len(content) > MAXIMUM_RESULT_BYTES:
+            raise ValueError("the result is too large to be kept")
+        digest = "sha256:" + hashlib.sha256(content.encode("utf-8")).hexdigest()
+        self._write(lambda connection: connection.execute("INSERT OR REPLACE INTO assessment_results VALUES(?,?,?,?,?)", (assessment_id, _now(), digest, data.get("overall_risk_score") if data.get("total_findings") else None, content)))
+
+    def has_result(self, assessment_id: str) -> bool:
+        return bool(self._rows("SELECT 1 FROM assessment_results WHERE assessment_id=?", (assessment_id,)))
+
+    def load_result(self, assessment_id: str) -> dict[str, Any]:
+        rows = self._rows("SELECT sha256,data_json FROM assessment_results WHERE assessment_id=?", (assessment_id,))
+        if not rows:
+            raise KeyError(assessment_id)
+        if rows[0]["sha256"] != "sha256:" + hashlib.sha256(rows[0]["data_json"].encode("utf-8")).hexdigest():
+            raise RuntimeError("the stored result was changed, so no report is made from it")
+        return json.loads(rows[0]["data_json"])
 
     def record_verification(self, result: Any, correlation_id: str | None = None) -> None:
         """Store one controlled verification result and announce it in the event log."""
@@ -189,8 +374,10 @@ class PlatformStore:
         "(SELECT json_array_length(p.plan_json,'$.steps') FROM plans p WHERE p.assessment_id=a.assessment_id AND p.plan_id=a.plan_id) AS steps_total,"
         "(SELECT COUNT(*) FROM events e WHERE e.assessment_id=a.assessment_id AND e.event_type IN "
         "('tool.completed','tool.failed','tool.skipped','tool.interrupted')) AS steps_finished,"
+        # The result counts all tools together, as the report does. Before it exists, the highest value so far is shown.
+        "COALESCE((SELECT r.risk_score FROM assessment_results r WHERE r.assessment_id=a.assessment_id),"
         "(SELECT MAX(json_extract(e.event_json,'$.payload.risk_score')) FROM events e WHERE e.assessment_id=a.assessment_id "
-        "AND e.event_type='risk.updated') AS risk_score "
+        "AND e.event_type='risk.updated')) AS risk_score "
         "FROM assessments a LEFT JOIN assessment_targets t ON t.assessment_id=a.assessment_id")
 
     def _assessment(self, row) -> dict[str, Any]:
@@ -216,6 +403,7 @@ class PlatformStore:
             self._ASSESSMENT + where + " ORDER BY a.created_at DESC,a.assessment_id DESC LIMIT ? OFFSET ?", (*values, limit, offset))]
         for item in items:
             item["severity_counts"] = self.severity_counts(item["assessment_id"])
+            item["group"] = self.group_of(item["assessment_id"])
         return {"items": items, "total": total, "limit": limit, "offset": offset}
 
     def assessment(self, assessment_id: str) -> dict[str, Any]:
@@ -232,6 +420,7 @@ class PlatformStore:
         source = self._rows("SELECT json_extract(event_json,'$.payload') FROM events WHERE assessment_id=? AND "
                             "event_type='plan.source' ORDER BY sequence DESC LIMIT 1", (assessment_id,))
         value["planning"] = json.loads(source[0][0]) if source else None
+        value["group"] = self.group_of(assessment_id)
         coverage = self._rows("SELECT json_extract(event_json,'$.payload') FROM events WHERE assessment_id=? AND "
                               "event_type='coverage.reported' ORDER BY sequence DESC LIMIT 1", (assessment_id,))
         value["coverage"] = json.loads(coverage[0][0]) if coverage else None
@@ -249,10 +438,12 @@ class PlatformStore:
             else:
                 entry.update(status=payload.get("status") or {"tool.interrupted": "FAILED"}.get(row["event_type"], "FAILED"),
                              finished_at=row["timestamp"], duration_seconds=payload.get("duration_seconds"),
-                             finding_count=payload.get("finding_count"), timed_out=payload.get("timed_out", False))
+                             finding_count=payload.get("finding_count"), timed_out=payload.get("timed_out", False), incomplete=payload.get("incomplete"),
+                             message=payload.get("message") if payload.get("incomplete") or row["event_type"] != "tool.completed" else None,
+                             limit_text=limit_text(payload["limit_reached"]) if payload.get("limit_reached") else None)
         return [{"step_id": step["step_id"], "tool_id": step["tool_id"], "operation_id": step["operation_id"],
                  "status": None, "started_at": None, "finished_at": None, "duration_seconds": None, "finding_count": None,
-                 "timed_out": False, **outcome.get(step["step_id"], {})} for step in steps]
+                 "timed_out": False, "incomplete": None, "message": None, "limit_text": None, **outcome.get(step["step_id"], {})} for step in steps]
 
     def assessment_states(self) -> dict[str, int]:
         return {row[0]: row[1] for row in self._rows("SELECT state,COUNT(*) FROM assessments GROUP BY state")}
@@ -282,14 +473,16 @@ class PlatformStore:
             values.extend((search.casefold(),) * 2)
         where = " WHERE " + " AND ".join(clauses) if clauses else ""
         total = self._rows("SELECT COUNT(*) FROM findings f" + where, values)[0][0]
-        rows = self._rows("SELECT f.*,t.target_label FROM findings f LEFT JOIN assessment_targets t ON t.assessment_id=f.assessment_id"
+        rows = self._rows("SELECT f.*,t.target_label,d.data_json AS more_json FROM findings f LEFT JOIN assessment_targets t ON t.assessment_id=f.assessment_id "
+                          "LEFT JOIN finding_details d ON d.assessment_id=f.assessment_id AND d.finding_id=f.finding_id"
                           + where + f" ORDER BY {'' if recent else _RANK + ','}f.created_at DESC,f.finding_id LIMIT ? OFFSET ?", (*values, limit, offset))
         return {"items": [self._finding(row) for row in rows], "total": total, "limit": limit, "offset": offset}
 
     @staticmethod
     def _finding(row) -> dict[str, Any]:
         value = dict(row)
-        details = value.pop("details_json")
+        details, more = value.pop("details_json"), value.pop("more_json", None)
+        value.update(json.loads(more) if more else {"kind": None})
         try:
             value["details"] = json.loads(details)
         except ValueError:
@@ -297,7 +490,8 @@ class PlatformStore:
         return value
 
     def finding(self, assessment_id: str, finding_id: str) -> dict[str, Any]:
-        rows = self._rows("SELECT f.*,t.target_label FROM findings f LEFT JOIN assessment_targets t ON t.assessment_id=f.assessment_id "
+        rows = self._rows("SELECT f.*,t.target_label,d.data_json AS more_json FROM findings f LEFT JOIN assessment_targets t ON t.assessment_id=f.assessment_id "
+                          "LEFT JOIN finding_details d ON d.assessment_id=f.assessment_id AND d.finding_id=f.finding_id "
                           "WHERE f.assessment_id=? AND f.finding_id=?", (assessment_id, finding_id))
         if not rows:
             raise KeyError(finding_id)

@@ -23,7 +23,7 @@ def test_default_registry_contains_only_inspected_red_blue_seam_and_query_filter
     assert nmap.category is ToolCategory.RED_TEAM
     assert nmap.required_dependencies == ("nmap",)
     assert nmap.safety_classification is SafetyClassification.RESTRICTED
-    assert (nmap.default_timeout_seconds, nmap.maximum_timeout_seconds) == (180, 360)
+    assert (nmap.default_timeout_seconds, nmap.maximum_timeout_seconds) == (180, 1860)  # above Nmap's own longest limit of 1800 s, so that Nmap can say itself why it stopped
     assert registry.get("httpx").safety_classification is SafetyClassification.RESTRICTED
     assert registry.query(category=ToolCategory.BLUE_TEAM) == ()
     assert {tool.tool_id for tool in registry.query(category=ToolCategory.ANALYSIS, target_type="pcap")} == {"dpkt"}

@@ -1,10 +1,10 @@
 """Connects the runtime, event log, tool catalog, verification and health checks for the dashboard."""
 from __future__ import annotations
 
+import hashlib
 import os
 import platform as host
 import shutil
-import socket
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
@@ -15,17 +15,24 @@ from typing import Any, Iterable
 from uuid import uuid4
 
 from ..core.isolation import isolation_available
+from ..core.private_files import private_directory
 from ..events.models import EventSeverity
 from ..events.service import EventService
 from ..policy.audit import MATCHES
 from ..policy.engine import ExecutionPolicyConfig
 from ..policy.models import PolicyDecisionType
 from ..registry.service import ToolRegistry
+from ..reporting import ReportGenerator
+from ..reporting.generator import PreparedReport
 from ..verification.runner import CASES, VerificationCancelled, VerificationResult, verify_in_subprocess
+from .connection_check import ConnectionCheck
+from .console import ConsoleRecorder
 from .platform_store import PlatformStore
 from .runtime import SCHEMA_VERSION
+from .target_groups import TargetGroups
 from .tool_catalog import ToolCatalog
 
+MAXIMUM_REPORT_BYTES = 32 * 1024 * 1024
 LOW_DISK_BYTES = 200 * 1024 * 1024
 
 
@@ -57,6 +64,8 @@ class PlatformService:
             self.events.close()
             raise
         self.catalog = ToolCatalog(registry, policy, self.store)
+        self.console = ConsoleRecorder(self.store, self.events)
+        self.groups = TargetGroups(controller, self.store, console=self.console, publish=self.publish) if controller is not None else None
         self._lock, self._checking = RLock(), RLock()
         self._verifying: dict[str, str] = {}
         self._workers = ThreadPoolExecutor(verification_workers, thread_name_prefix="treatmind-verification")
@@ -70,13 +79,19 @@ class PlatformService:
         self.publish_errors = 0
         self.server = None
         self.request_failures: deque[float] = deque(maxlen=100)
+        self._connections = ConnectionCheck()
 
     # ---- lifecycle
     def start(self) -> None:
         """Attach to the runtime and begin monitoring."""
         runtime = self.runtime
         if runtime is not None:
+            runtime.event_bus.subscribe(self.console.event)  # first, so that the lines are there when the streams wake up
             self._bus_token = runtime.event_bus.subscribe(self.events.notify)
+            runtime.console_observer = self.console.message
+            self.controller.result_store = self.store
+            self.controller.answers_recorder = self._answers_given
+            self.store.recover_groups()
             runtime.capture_evidence = True
             runtime.execution_observer = self.store.record_execution
             runtime.adapter.decision_observer = self._policy_decided
@@ -92,6 +107,12 @@ class PlatformService:
                          payload={"planner": "ai_provider" if planner["provider"] != "none" else "rules", "provider": planner["provider"]})
         self._monitor = Thread(target=self._run, name="treatmind-health", daemon=True)
         self._monitor.start()
+
+    def _answers_given(self, assessment_id: str, target_type: str, identifier: str, scope, answers: list[str]) -> None:
+        """The first lines of the log: what was asked for and what a person allowed."""
+        self.console.write(assessment_id, "info", f"Target: {identifier} ({target_type}). Authorized scope: {', '.join(scope)}")
+        for text in answers:
+            self.console.write(assessment_id, "success", text)
 
     def attach_server(self, server) -> None:
         """Include the HTTP server and its live connections in the health checks."""
@@ -122,9 +143,12 @@ class PlatformService:
 
     def close(self) -> None:
         self.stop_streams()
+        if self.groups is not None:
+            self.groups.close()
         self._workers.shutdown(wait=True, cancel_futures=True)
         if self._monitor is not None:
             self._monitor.join(timeout=10)
+        self.console.close()
         self.publish("system.stopped", "platform.service", status="STOPPED")
         self.events.close()
         self.store.close()
@@ -155,6 +179,36 @@ class PlatformService:
                      severity=EventSeverity.INFO if allowed else EventSeverity.WARNING,
                      payload={"step_id": step_id, "operation_id": decision.operation_id, "reason_code": decision.reason_code,
                               "explanation": decision.explanation[:500], "policy_version": decision.policy_version})
+
+    def group_report(self, group_id: str, kind: str) -> dict[str, Any]:
+        """Make one report for all targets of a group. Its checksum is kept and compared at every download."""
+        root = self.controller.report_output_dir
+        if root is None:
+            raise RuntimeError("report output directory is not configured")
+        content = PreparedReport(self.groups.report_content(group_id))
+        private_directory(root)
+        folder = root / group_id
+        private_directory(folder)
+        path = ReportGenerator().generate(content, kind, folder)
+        data = path.read_bytes()
+        if len(data) > MAXIMUM_REPORT_BYTES:
+            raise RuntimeError("the report exceeds the size limit for downloads")
+        self.store.save_group_report(group_id, kind, path.name, data)
+        self.console.write(group_id, "success", f"Report created: {path.name}")
+        self.publish("group.report_generated", "target.groups", status="COMPLETED", correlation_id=group_id, payload={"group_id": group_id, "format": kind, "byte_size": len(data)})
+        return {"group_id": group_id, "format": kind, "file_name": path.name}
+
+    def group_report_bytes(self, group_id: str, kind: str) -> tuple[str, bytes]:
+        """(file name, content). Raises RuntimeError if the file was changed since it was made."""
+        known = self.store.group_report(group_id, kind)
+        root = (self.controller.report_output_dir / group_id).resolve(strict=True)
+        path = (root / known["file_name"]).resolve()
+        if not path.is_relative_to(root) or not path.is_file():
+            raise KeyError("the report file is no longer there")
+        data = path.read_bytes()
+        if len(data) != known["byte_size"] or "sha256:" + hashlib.sha256(data).hexdigest() != known["sha256"]:
+            raise RuntimeError("the report was changed since it was made")
+        return known["file_name"], data
 
     def registry_refresh(self) -> None:
         """Forget cached package, program and configuration checks and look again."""
@@ -306,15 +360,16 @@ class PlatformService:
                 "HEALTHY", message)
 
         def api():
-            with socket.create_connection(self.server.server_address[:2], timeout=2):
-                pass
+            reachable, connection = self._connections.run(self.server)
+            if reachable != "HEALTHY":
+                return reachable, connection
             now = monotonic()
             failures = sum(now - moment < self.API_FAILURE_WINDOW_SECONDS for moment in tuple(self.request_failures))
             if failures:
                 return "DEGRADED", f"{failures} request(s) failed with an internal error in the last 5 minutes."
             if self.server.guard is not None and self.server.guard.under_attack:
                 return "DEGRADED", "Somebody tried many wrong dashboard tokens in the last 5 minutes. Further attempts are refused for now."
-            return "HEALTHY", "Accepting connections; no internal errors in the last 5 minutes."
+            return "HEALTHY", connection + " No internal errors in the last 5 minutes."
 
         def stream():
             used, limit = self.server.live_streams, self.server.maximum_event_streams
@@ -336,6 +391,8 @@ class PlatformService:
                                "Plans with the AI provider" + (", and with the built-in rules if it fails." if settings["provider_fallback"] else "."))
 
         def runtime():
+            if self.console.write_errors:
+                return "DEGRADED", f"{self.console.write_errors} line(s) of execution logs could not be stored."
             if self.runtime.observer_errors:
                 return "DEGRADED", f"{self.runtime.observer_errors} finding record(s) could not be stored."
             errors = len(self.runtime.event_bus.subscriber_errors)
