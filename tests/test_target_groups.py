@@ -211,6 +211,27 @@ def test_cancelling_stops_what_runs_and_starts_nothing_more(queue):
     assert "cancelled before" in value["targets"][1]["reason"] and queue.groups.cancel(group) is False
 
 
+def test_the_end_of_the_dashboard_leaves_waiting_targets_not_started(tmp_path):
+    from treatmind_security_engine.agent.platform_store import PlatformStore
+    with dashboard(tmp_path) as board:
+        (board.evidence / "second.log").write_text("x")
+        running, real = threading.Event(), board.controller.runtime.execute
+
+        def slow(assessment_id, *args):
+            running.set()
+            end = time.monotonic() + 20
+            while not board.platform.groups._closed and time.monotonic() < end:
+                time.sleep(0.01)
+            return real(assessment_id, *args)
+        board.controller.runtime.execute = slow
+        group = call(board, "/api/v1/assessments", {"objective": "x", "targets": [target(), target("second.log")]})[1]["group_id"]
+        assert running.wait(20)
+    store = PlatformStore(tmp_path / "platform.db")
+    value = store.group(group)
+    store.close()
+    assert value["state"] == "CANCELLED" and [item["state"] for item in value["targets"]] == ["CANCELLED", "SKIPPED"] and "cancelled before" in value["targets"][1]["reason"]
+
+
 def test_approvals_that_became_too_old_while_waiting_are_not_used(queue):
     old = SimpleNamespace(approvals_expired=lambda: True)
     queue.controller.read_answers = lambda request, consume=True: old if request["identifier"] == "b" else None

@@ -365,6 +365,8 @@ class _DashboardHTTPServer(ThreadingHTTPServer):
             super().server_close()
         finally:
             try:
+                if self.platform is not None and self.platform.groups is not None:
+                    self.platform.groups.stop()
                 if self.controller is not None:
                     self.controller.close()
             finally:

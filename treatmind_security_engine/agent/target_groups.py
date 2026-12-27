@@ -230,13 +230,18 @@ class TargetGroups:
             group = self._running.get(group_id)
         return group is None or group.finished.wait(timeout)
 
-    def close(self) -> None:
+    def stop(self) -> list[_Group]:
+        """Cancel everything without waiting. Called before the assessments themselves are ended, so that waiting targets count as not started."""
         with self._lock:
             self._closed = True
             groups = list(self._running.values())
         for group in groups:
-            self.cancel(group.group_id)
-        for group in groups:
+            if not group.cancelled.is_set():
+                self.cancel(group.group_id)
+        return groups
+
+    def close(self) -> None:
+        for group in self.stop():
             group.finished.wait(30)
 
     # ---- reports
