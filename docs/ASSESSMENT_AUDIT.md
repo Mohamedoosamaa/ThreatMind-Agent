@@ -56,3 +56,36 @@ confirmed on Windows too.
 4. **Nmap stages** on top of that. The existing profiles stay as they are.
 5. **Several targets** as a group of the existing assessments: each target keeps its own scope, plan, approvals, evidence and history. No second way to run a tool.
 6. **Dashboard** last.
+
+---
+
+# Results
+
+How it works now is in [How an assessment works](ASSESSMENT_PLATFORM.md). "Lab" is the same vulnerable system as above. "Windows" now means measured on GitHub's Windows Server with Python 3.12.10, not simulated.
+
+| No. | Correction | Proof |
+|---|---|---|
+| A | Profile `vulnerability`: open ports first, then versions and 14 reviewed checks | Lab, 43 s: CVE-2014-3566 (two ports), CVE-2015-4000 and CVE-2014-0224 confirmed; CVE-2011-2523 only potential, because it comes from a banner. Windows and Linux: a service with a known weakness is found, a correct one gives no finding (`tests/test_nmap_real.py`) |
+| B1, B2 | One calculation; host < process < TreatMind < registry. New values follow the measurements | `test_the_limits_of_every_layer_fit_into_each_other`. The lab scan of the report still has to be repeated on the author's Windows computer |
+| B3 | A host that was given up is a failure or incomplete, never clean. The same for a target that does not answer, which was found during the tests | Real Nmap on Windows and Linux, `tests/test_nmap_assessment.py` |
+| B4 | Event, log, page and report name the limit | The same tests |
+| C | One coverage record for the page and all formats; three separate statements | `test_dashboard_and_all_reports_show_the_same_coverage`, `test_every_format_tells_the_same` |
+| D | `tool_output` counts as a real answer: 0.9 becomes 0.87 for the finding of open ports in the lab. The same error in another form affected **61 more tools**: they stated no origin, so their findings lost a quarter as "unknown". The reviewed catalog now decides. All steps are in the page and the report | `test_every_built_in_tool_has_a_known_origin` and the tests around it |
+| E1 | Field for SMB in the form | Lab: Impacket ran from the dashboard and reported two findings |
+| E2, F, G2 | Six states, each with reason and next step, before and after the run | Tests in `tests/test_assessment_honesty.py` |
+| G1 | No tool ran: the assessment fails with a reason | `test_an_assessment_without_any_tool_is_not_completed` |
+| N1 | Networks are no longer looked up as names | `test_a_network_is_not_looked_up_as_a_name`, lab with `/32` as scope |
+| N2 | The other tools go on; report with what was found | `tests/test_capability_integration.py`. Its expectation was changed on purpose: it demanded the stop. It still demands no second attempt and no substitute |
+| N3 | Cancelling stops the tool and its programs | Real Nmap on Windows and Linux |
+| N4 | The message names the kind of the internal error, without its content | `tests/test_agent_runtime.py` |
+| N5 | Results are kept with a checksum | `test_lines_survive_a_restart` |
+
+## The two open questions
+
+**I. Two Python processes: expected, no error.** Measured on Windows: `.venv\Scripts\python.exe` started one child, the installed `python.exe`. Only the child listens, on `127.0.0.1:8765`. After the end, none was left. The way TreatMind
+starts was not changed.
+
+**H. TimeoutError of the health check: the check was unsuitable, and the single event of the report is not fully explained.** Measured on Windows: if nobody listens, a connection with a limit of 1 second ends with `TimeoutError`; without
+such a limit, Windows says "refused" only after 2.0 seconds. The old check waited exactly 2 seconds, so it could not tell the two apart. With eight clients at once, all 800 connections were accepted, the slowest after 0.5 seconds. So no
+error of the server was found, but which program or load delayed the one connection of the report cannot be known afterwards. The new check waits longer, tries twice, looks at the loop of the server and names the kind of failure. If it
+happens again, the message will say more.

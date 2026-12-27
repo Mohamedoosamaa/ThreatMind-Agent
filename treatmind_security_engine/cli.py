@@ -114,8 +114,8 @@ def main(argv=None):
     parser.add_argument("--output-dir", default="./reports", help="Directory for --report-format output (default: ./reports)")
     parser.add_argument("--enable-smb", action="store_true", help="Explicitly authorize the SMB negotiation check for this host")
     parser.add_argument("--architecture", help="Explicit architecture for raw binary disassembly, e.g. x86_64 or arm64")
-    parser.add_argument("--nmap-profile", choices=("discovery", "safe", "connect", "full_safe", "custom"), help="Nmap scan profile; connect leaves out version detection; full_safe scans all TCP ports and can take much longer")
-    parser.add_argument("--ports", help="TCP ports/ranges for --nmap-profile custom, e.g. 22,80,443 or 1-1000,8080")
+    parser.add_argument("--nmap-profile", choices=("discovery", "safe", "connect", "full_safe", "custom", "vulnerability"), help="Nmap scan profile; connect leaves out version detection; full_safe scans all TCP ports and can take much longer; vulnerability runs reviewed, safe checks against the open ports")
+    parser.add_argument("--ports", help="TCP ports/ranges for --nmap-profile custom or vulnerability, e.g. 22,80,443 or 1-1000,8080")
     parser.add_argument("--nmap-timeout", type=int, help="Nmap process wall-clock timeout in seconds (1-1800); defaults scale by profile")
     parser.add_argument("--nmap-host-timeout", type=int, help="Nmap per-host timeout in seconds (1-1800); cannot exceed process timeout")
     parser.add_argument("--summary", action="store_true", help="Display a concise consolidated risk and coverage summary")
@@ -140,8 +140,8 @@ def main(argv=None):
         parser.error("Nmap options can only be used with --type network")
     if args.nmap_profile == "custom" and not args.ports:
         parser.error("--nmap-profile custom requires --ports")
-    if args.ports is not None and args.nmap_profile != "custom":
-        parser.error("--ports requires --nmap-profile custom")
+    if args.ports is not None and args.nmap_profile not in ("custom", "vulnerability"):
+        parser.error("--ports requires --nmap-profile custom or vulnerability")
     if args.nmap_timeout is not None and not 1 <= args.nmap_timeout <= 1800:
         parser.error("--nmap-timeout must be between 1 and 1800 seconds")
     if args.nmap_host_timeout is not None and not 1 <= args.nmap_host_timeout <= 1800:
@@ -154,7 +154,7 @@ def main(argv=None):
         from .core.isolation import isolation_available
         if not isolation_available():
             parser.error("--scanner-timeout needs POSIX process isolation, which is unavailable on this host")
-    if args.nmap_profile == "custom":
+    if args.ports is not None:
         from .scanners.network import NmapScanner
         try:
             args.ports = NmapScanner.normalize_ports(args.ports)

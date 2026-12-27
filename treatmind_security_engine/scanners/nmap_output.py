@@ -79,7 +79,7 @@ def _script(node, protocol: str | None = None, port: int | None = None) -> Scrip
 
 def read_extras(xml: str) -> dict[str, HostExtras]:
     """By address. Raises ValueError for text that is not Nmap's XML."""
-    if len(xml) > MAXIMUM_XML or "<!ENTITY" in xml[:4096]:
+    if len(xml) > MAXIMUM_XML or "<!ENTITY" in xml:
         raise ValueError("malformed Nmap result: the XML is not acceptable")
     try:
         root = ElementTree.fromstring(xml)

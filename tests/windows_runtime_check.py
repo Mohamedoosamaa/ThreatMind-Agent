@@ -52,7 +52,8 @@ def measure(name, number, timeout, port=PORT, clients=1):
     [worker.start() for worker in workers]
     [worker.join() for worker in workers]
     times = sorted(seconds for _, seconds in results)
-    print(f"{name}: {dict(Counter(kind for kind, _ in results))}, middle {times[len(times) // 2] * 1000:.1f} ms, longest {times[-1] * 1000:.1f} ms", flush=True)
+    print(f"{name}: {dict(Counter(kind for kind, _ in results))}, middle {times[len(times) // 2] * 1000:.1f} ms, longest {times[-1] * 1000:.1f} ms, "
+          f"longer than 0.4 s: {sum(item > 0.4 for item in times)}, longer than the earlier limit of 2 s: {sum(item > 2 for item in times)}", flush=True)
     return results
 
 
@@ -87,6 +88,8 @@ def main(folder):
         measure("one client", 300, 3)
         busy = measure("eight clients at once", 800, 3, clients=8)
         assert not [kind for kind, _ in busy if kind != "accepted"]
+        crowd = measure("sixty clients at once", 6000, 15, clients=60)
+        assert not [kind for kind, _ in crowd if kind != "accepted"]
     finally:
         started.kill() if len([item for item in processes() if item["ProcessId"] not in before]) < 2 else subprocess.run(["taskkill", "/F", "/T", "/PID", str(started.pid)], capture_output=True)
         started.wait(20)

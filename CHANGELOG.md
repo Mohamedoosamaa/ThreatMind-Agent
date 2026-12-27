@@ -1,5 +1,36 @@
 # Changelog
 
+## Assessment platform (not released yet)
+
+`docs/ASSESSMENT_PLATFORM.md` explains the design, `docs/ASSESSMENT_AUDIT.md` the errors, their causes and the proof of each correction.
+
+### Added
+
+- **Assessments of several targets** of the same or different types, with their own scope, options, approvals, results and failures, and one common report.
+- **An execution log** in the page of the assessment: real commands and output while a tool runs, with pause, filter, copy and download.
+- **Nmap profile `vulnerability`** with 14 reviewed checks. Findings are observations, potential, strongly indicated or confirmed.
+- Nmap settings, the limits for a scan and the permission for SMB in the form of the dashboard.
+- Option `--maximum-active-assessments` of the dashboard, 2 by default as before.
+- The CI runs the real Nmap on Windows against services with known weaknesses.
+
+### Changed
+
+- **A tool that fails no longer ends the assessment.** Each planned tool runs once. The assessment then ends as failed, with everything that was found, and a report is possible.
+- **An assessment in which no tool ran is a failure.** Before, it was completed.
+- `coverage_complete` in reports now means that every suitable tool was successful. The earlier meaning is in `executed_scanners_complete`.
+- Findings have a higher confidence than before in many cases, because the origin of a result is no longer unknown for built-in tools.
+- Nmap: higher limits after measurements; `full_safe` uses `-T3`. `connect` and `safe` send the same as before.
+- *Cancel* stops the running tool at once.
+
+### Fixed
+
+- A scan that Nmap gave up, or a target that did not answer, looked like a clean result.
+- Nmap and every other network tool could not be planned for a network such as `192.0.2.0/24` in the dashboard.
+- Impacket never ran from the dashboard, because there was no way to say that the target offers SMB.
+- Reports were impossible after a restart of the dashboard and for failed assessments.
+- One missed test connection made the state of the platform *Failed*, without its kind.
+- Messages about missing settings, packages and approvals now name the next step.
+
 ## Version 7.1: release for Windows
 
 ### Added
