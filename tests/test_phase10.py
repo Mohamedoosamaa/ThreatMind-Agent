@@ -113,6 +113,21 @@ def test_private_windows_paths_in_prose_are_still_removed(before, path):
     assert "alice" not in _sanitize({"note": "x " + before + path})["note"]
 
 
+def test_product_identifiers_are_no_windows_paths():
+    from treatmind_security_engine.reporting.generator import _sanitize
+    value = {"cpe": ["cpe:/a:vsftpd:vsftpd:2.3.4", "cpe:/o:linux:linux_kernel"], "note": "It is cpe:/a:apache:http_server:2.2.8."}
+    assert _sanitize(value) == value
+    assert "alice" not in _sanitize({"note": "x cpe:/Users/alice/a.txt and cpC:/Users/alice"})["note"]
+
+
+def test_the_commands_and_settings_of_a_tool_are_readable(tmp_path):
+    result = assessment()
+    result.consolidated.scanner_execution_summary["executions"][0]["details"] = {
+        "commands": [{"stage": "Find open ports", "arguments": "-n -sT", "seconds": 1.5, "outcome": "completed"}], "profile": "connect", "results": ["x" * 50] * 100, "timed_out": False}
+    page = ReportGenerator().generate(result, "html", tmp_path).read_text(encoding="utf-8")
+    assert "phase10-test -n -sT  [Find open ports: completed after 1.5 s]" in page and "It is in the JSON report." in page and "x" * 50 not in page
+
+
 def test_html_escapes_untrusted_content(tmp_path):
     result = assessment("<script>alert(1)</script>", "<img src=x onerror=alert(1)>")
     path = ReportGenerator().generate(result, "html", tmp_path)

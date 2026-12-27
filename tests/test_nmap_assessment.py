@@ -103,6 +103,15 @@ def test_the_real_answers_of_a_vulnerable_system(monkeypatch):
     assert [item["text"] for item in result.raw_evidence] == STAGES
 
 
+def test_each_weakness_shows_only_its_own_part_of_the_output(monkeypatch):
+    """One script reported four weaknesses on port 25. Before, each finding repeated all of them."""
+    shown = [item for item in scanner_for(STAGES, monkeypatch).run_scan().findings if item.evidence.get("script") == "ssl-dh-params" and item.evidence.get("port") == 25]
+    assert len(shown) == 3
+    for item in shown:
+        others = [other.title.split(" on 192.")[0] for other in shown if other is not item]
+        assert item.evidence["script_output"].startswith(item.title.split(" on 192.")[0]) and not [title for title in others if title in item.evidence["script_output"]]
+
+
 def test_a_banner_alone_is_only_a_potential_vulnerability(monkeypatch):
     banner = next(item for item in scanner_for(STAGES, monkeypatch).run_scan().findings if item.cve == "CVE-2011-2523")
     assert banner.verification_status == "Not verified" and banner.confidence <= 0.5 and "was not checked" in banner.description and banner.evidence["matched_by"] == "version in the banner only"

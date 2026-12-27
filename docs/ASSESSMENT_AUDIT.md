@@ -71,6 +71,7 @@ How it works now is in [How an assessment works](ASSESSMENT_PLATFORM.md). "Lab" 
 | B4 | Event, log, page and report name the limit | The same tests |
 | C | One coverage record for the page and all formats; three separate statements | `test_dashboard_and_all_reports_show_the_same_coverage`, `test_every_format_tells_the_same` |
 | D | `tool_output` counts as a real answer: 0.9 becomes 0.87 for the finding of open ports in the lab. The same error in another form affected **61 more tools**: they stated no origin, so their findings lost a quarter as "unknown". The reviewed catalog now decides. All steps are in the page and the report | `test_every_built_in_tool_has_a_known_origin` and the tests around it |
+| Reports | Found while reading the finished PDF: product identifiers such as `cpe:/a:vsftpd` were shortened as if they were a Windows path, and each finding of a script repeated the output about all others. Both are corrected | `tests/test_phase10.py`, `tests/test_nmap_assessment.py` |
 | E1 | Field for SMB in the form | Lab: Impacket ran from the dashboard and reported two findings |
 | E2, F, G2 | Six states, each with reason and next step, before and after the run | Tests in `tests/test_assessment_honesty.py` |
 | G1 | No tool ran: the assessment fails with a reason | `test_an_assessment_without_any_tool_is_not_completed` |
@@ -85,7 +86,17 @@ How it works now is in [How an assessment works](ASSESSMENT_PLATFORM.md). "Lab" 
 **I. Two Python processes: expected, no error.** Measured on Windows: `.venv\Scripts\python.exe` started one child, the installed `python.exe`. Only the child listens, on `127.0.0.1:8765`. After the end, none was left. The way TreatMind
 starts was not changed.
 
-**H. TimeoutError of the health check: the check was unsuitable, and the single event of the report is not fully explained.** Measured on Windows: if nobody listens, a connection with a limit of 1 second ends with `TimeoutError`; without
-such a limit, Windows says "refused" only after 2.0 seconds. The old check waited exactly 2 seconds, so it could not tell the two apart. With eight clients at once, all 800 connections were accepted, the slowest after 0.5 seconds. So no
-error of the server was found, but which program or load delayed the one connection of the report cannot be known afterwards. The new check waits longer, tries twice, looks at the loop of the server and names the kind of failure. If it
-happens again, the message will say more.
+**H. TimeoutError of the health check: the check was unsuitable. What delays a connection is known, which load did it that day is not.** Measured on Windows:
+
+| Situation | Result |
+|---|---|
+| Nobody listens, limit 1 s | `TimeoutError` |
+| Nobody listens, limit 10 s | "Refused", but only after 2.0 s |
+| 1 client, 300 connections one after the other | All accepted, the slowest after 31 ms |
+| 8 clients at once, 800 connections | All accepted; 19 took longer than 0.4 s, the slowest 0.5 s |
+| 60 clients at once, 6,000 connections | All accepted; 1,361 took longer than 0.4 s, the slowest 1.5 s |
+
+Under a burst, connections wait in steps of about half a second, although the queue of the server holds 128. This fits the way Windows repeats an attempt that was turned away. The old check waited exactly 2 seconds. So it could not tell
+"refused" from "slow", and one unlucky attempt was reported as a failure of the server. In these tests no attempt took longer than 2 seconds, so the single event of the report was not reproduced.
+
+The new check waits longer, tries twice, looks at the loop of the server and names the kind of failure. If it happens again, the message will say more.

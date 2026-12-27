@@ -90,6 +90,20 @@ def _remediation(item: Mapping[str, Any]) -> str:
     return "; ".join(map(str, value)) if isinstance(value, list) else str(value)
 
 
+def _execution_rows(item: Mapping[str, Any]) -> list[tuple[str, str]]:
+    """Status, exact commands, settings and times of one tool."""
+    details = item.get("details") or {}
+    rows = [("Status", _text(item.get("status"))), ("Message", _text(item.get("message")))]
+    for number, command in enumerate(details.get("commands") or [], 1):
+        if isinstance(command, Mapping):
+            rows.append((f"Command {number}", f"{item.get('tool')} {command.get('arguments')}  [{command.get('stage')}: {command.get('outcome')} after {command.get('seconds')} s]"))
+    for name, value in details.items():
+        if name != "commands" and value not in (None, "", [], {}):
+            text = _text(value)
+            rows.append((name, text if len(text) <= 600 else "Too long for this format. It is in the JSON report."))
+    return [row for row in rows if row[1]]
+
+
 def _findings(findings: Iterable[Any]) -> list[Block]:
     blocks = [Block("finding", f"{index}. {item.get('title', 'Untitled finding')}", 3, rows=finding_facts(item), text=str(item.get("description", "")),
                     columns=(("Evidence", item.get("evidence_records") or item.get("evidence") or []), ("Remediation", _remediation(item)), ("References", [str(value) for value in item.get("references") or []]),
@@ -126,8 +140,10 @@ def one_target(data: Mapping[str, Any], level: int = 2) -> list[Block]:
     blocks.append(Block("note", "Warnings", text="", rows=warnings, tone="warn") if warnings else Block("text", text="No warnings."))
     executions = [item for item in summary.get("executions") or [] if isinstance(item, Mapping)]
     blocks.append(Block("heading", "Tools that ran", level))
-    blocks.append(Block("table", columns=("Tool", "Status", "Message", "Settings and times"), rows=[(_text(item.get("tool")), _text(item.get("status")), _text(item.get("message")),
-                        json.dumps(item.get("details") or {}, ensure_ascii=False, default=str)) for item in executions]) if executions else Block("text", text="No tool ran."))
+    for item in executions:
+        blocks += [Block("heading", _text(item.get("tool")), 3), Block("facts", rows=_execution_rows(item))]
+    if not executions:
+        blocks.append(Block("text", text="No tool ran."))
     references = [item for item in data.get("evidence_references") or [] if isinstance(item, Mapping) and item.get("evidence_id")]
     if references:
         blocks += [Block("heading", "Stored evidence", level), Block("table", columns=("Evidence", "Tool", "SHA-256", "Bytes"),

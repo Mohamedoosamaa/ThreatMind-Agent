@@ -175,6 +175,7 @@ textarea { min-height: 5rem; resize: vertical; }
 /* Execution log */
 .console { display: grid; gap: var(--space-3); }
 .console-head { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: end; gap: var(--space-3); }
+.console-head .row { align-items: end; }
 .console-head .field { min-width: 12rem; }
 .console-now { min-height: 1.4rem; font-variant-numeric: tabular-nums; }
 .console-status:empty { display: none; }

@@ -501,7 +501,7 @@ class NmapScanner(NetworkScanner):
         evidence, place = self._place(host, answer, service)
         severity, source = _severity(known.cvss, weakness["risk_factor"])
         evidence.update({"state": weakness["state"], "check_results": weakness["check_results"], "extra_information": weakness["extra"], "severity_source": source,
-                         "script_output": answer.output.strip()[:4000]})
+                         "script_output": _part_about(answer, weakness)[:4000]})
         if cve:
             evidence.update(cve=cve, cve_source=weakness["cve_source"], related_cves=weakness["cves"][1:])
         score, version, vector = known.cvss or (None, None, None)
@@ -563,6 +563,16 @@ class TimeLimitReached(TimeoutError):
 
 def _limit_reached(limits):
     return TimeLimitReached("process", limits["process"], f"TimeoutError: Nmap process exceeded {limits['process']}s; per-host Nmap limit was {limits['host']}s")
+
+
+def _part_about(answer, weakness):
+    """The part of the output that belongs to one weakness, if the script reported several."""
+    output = answer.output.strip()
+    places = sorted(place for item in answer.weaknesses if (place := output.find(item["title"])) >= 0)
+    start = output.find(weakness["title"])
+    if len(places) < 2 or start < 0:
+        return output
+    return output[start:next((place for place in places if place > start), None)].strip()
 
 
 def _for_evidence(result):
