@@ -12,7 +12,7 @@ from test_platform_api import call, dashboard, log_request
 
 from treatmind_security_engine.agent import connection_check
 from treatmind_security_engine.agent.assessment_results import outcome_of_assessment
-from treatmind_security_engine.core.assessment import ConfidenceAssessor, FindingCorrelator, FindingDeduplicator, FindingNormalizer, RiskAssessmentEngine
+from treatmind_security_engine.core.assessment import ConfidenceAssessor, FindingCorrelator, FindingDeduplicator, FindingNormalizer, RiskAssessmentEngine, origin_of
 from treatmind_security_engine.core.coverage import CATEGORIES, CoverageReport, ExecutionOutcome, build_coverage, coverage_from_executions, outcome_of
 from treatmind_security_engine.core.result import ExecutionStatus, Finding, Severity, ToolExecution
 from treatmind_security_engine.registry.readiness import explain, with_question
@@ -106,6 +106,15 @@ def test_the_output_of_a_real_tool_is_not_counted_as_unknown():
     evidence = {"address": "192.0.2.10", "ports": [22]}
     known, unknown = (ConfidenceAssessor().explain(0.9, evidence, "COMPLETED", mode, None) for mode in ("tool_output", "unheard-of"))
     assert known["origin_factor"] == 1.0 and unknown["origin_factor"] == 0.6 and known["normalized_confidence"] == pytest.approx(unknown["normalized_confidence"] / 0.6, abs=1e-3)
+
+
+def test_every_built_in_tool_has_a_known_origin():
+    """Only Nmap stated one, so the findings of 61 tools lost a quarter of their confidence as "unknown"."""
+    from treatmind_security_engine.registry.platform_catalog import build_platform_tool_registry
+    origins = {item.tool_id: origin_of(item.tool_id) for item in build_platform_tool_registry().definitions()}
+    assert len(origins) >= 62 and "unknown" not in origins.values()
+    assert origins["impacket"] == "live" and origins["log-analysis"] == "local" and origins["shodan"] == "external" and origins["pefile"] == "static"
+    assert origin_of("a-scanner-of-someone-else") == "unknown" and origin_of("impacket", "mocked") == "mocked"  # what is stated comes first
 
 
 def test_the_report_states_the_confidence_of_the_tool_and_its_own():

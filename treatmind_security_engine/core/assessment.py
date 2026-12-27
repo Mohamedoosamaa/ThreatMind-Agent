@@ -20,9 +20,25 @@ SEVERITY_BASE = {"CRITICAL": 100.0, "HIGH": 80.0, "MEDIUM": 60.0, "LOW": 35.0, "
 SEVERITY_ALIASES = {"INFO": "INFORMATIONAL", "INFORMATION": "INFORMATIONAL", "MODERATE": "MEDIUM", "WARNING": "MEDIUM", "ERROR": "HIGH"}
 STATUS_WEIGHT = {ExecutionStatus.COMPLETED.value: 1.0, ExecutionStatus.FAILED.value: 0.2}
 # How far the origin of a result supports it. "tool_output" is what a real tool reported about the real target.
-PROVENANCE = {"live": 1.0, "tool_output": 1.0, "static": 0.9, "local": 0.9, "unknown": 0.75, "unverified": 0.6, "mocked": 0.0}
+# "external" is what an outside service says about it, "unknown" is a program's own scanner that does not state its origin.
+PROVENANCE = {"live": 1.0, "tool_output": 1.0, "static": 0.9, "local": 0.9, "external": 0.9, "unknown": 0.75, "unverified": 0.6, "mocked": 0.0}
 CONFIDENCE_FORMULA = "confidence of the tool x (0.4 + 0.6 x quality of the evidence) x origin of the result x completion of the run"
 STATIC_TOOLS = {"pefile", "lief", "capstone", "pwntools", "angr", "construct", "ropper"}
+_ORIGIN_BY_ACCESS = {"none": "local", "target": "live", "external_service": "external"}
+
+
+def origin_of(tool: str, *stated: Any) -> str:
+    """Where a result comes from: what the tool states, else what the reviewed catalog says about it."""
+    found = next((str(item) for item in stated if item), None)
+    if found:
+        return found.casefold()
+    if tool in STATIC_TOOLS:
+        return "static"
+    from ..registry.platform_catalog import tool_profile  # the catalog imports parts of the core
+    profile = tool_profile(tool)
+    return _ORIGIN_BY_ACCESS.get(profile.network, "unknown") if profile is not None else "unknown"
+
+
 CATEGORY_BY_TOOL = {
     "nmap": "network", "scapy": "network", "pyshark": "network", "dpkt": "network", "netaddr": "network", "netifaces": "network", "impacket": "infrastructure", "ldap3": "infrastructure", "docker": "infrastructure",
     "requests": "web", "httpx": "web", "aiohttp": "web", "beautifulsoup4": "web", "selenium": "web", "playwright": "web", "wafw00f": "web", "mitmproxy": "web",
@@ -263,7 +279,7 @@ class FindingNormalizer:
                 evidence = {str(key): copy.deepcopy(value) for key, value in evidence_value.items()} if isinstance(evidence_value, dict) else {"original_evidence": copy.deepcopy(evidence_value)}
                 tool = str(_field(finding, "tool", "") or exec_tool)
                 scanner = tool or exec_tool
-                mode = str(details.get("evidence_mode") or evidence.get("evidence_mode") or ("static" if scanner in STATIC_TOOLS else "unknown")).casefold()
+                mode = origin_of(scanner, details.get("evidence_mode"), evidence.get("evidence_mode"))
                 classification = _field(finding, "classification")
                 source_confidence = _field(finding, "confidence", 0.5)
                 explained = self.confidence_assessor.explain(source_confidence, evidence, status, mode, classification)

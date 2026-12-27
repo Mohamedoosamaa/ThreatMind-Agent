@@ -1,11 +1,12 @@
 // Entry point: navigation, page lifecycle, the live connection, and the basic view for
 // dashboards that run without the platform service.
-import { append, badge, closeDrawer, empty, fill, get, h, icon, loading, panel, problem, sentence, setCsrfToken, table, targetType, tile, time } from "./core.js";
+import { append, badge, closeDrawer, count, empty, fill, get, h, icon, loading, problem, sentence, setCsrfToken, table, targetType, tile, time } from "./core.js";
 import { connect, connection, onConnection, onEvent } from "./live.js";
 import { forgetPageKey, signInAgain } from "./page-key.js";
 import { agentPage, healthPage, overview, teamPage } from "./pages-overview.js";
 import { settingsPage, toolPage, toolsPage } from "./pages-tools.js";
 import { assessmentPage, assessmentsPage, newAssessmentPage } from "./pages-assessments.js";
+import { groupPage } from "./pages-groups.js";
 import { evidencePage, findingsPage, reportsPage } from "./pages-results.js";
 import { eventLabel, eventsPage, eventText, livePage } from "./pages-events.js";
 
@@ -23,7 +24,7 @@ let leave = [], session = null, firstPage = true;
 
 /** The permanent record of one assessment, in order. */
 function renderEventTimeline(events, truncated) {
-  return panel("Execution timeline", "The permanent record of this assessment. It is kept even after the live event log is cleaned up.",
+  return h("details", { class: "panel record" }, h("summary", {}, h("h2", {}, `Execution timeline (${count(events.length, "event")})`), h("span", { class: "muted small" }, "The permanent record of this assessment. It is kept even after the live event log is cleaned up.")),
     events.length ? h("ol", { class: "event-timeline" }, events.map((event) => {
       const level = event.severity || (event.event_type.endsWith(".failed") ? "ERROR" : "INFO"), text = eventText({ ...event, severity: level });
       return h("li", { class: "event-card " + level }, h("div", {}, eventLabel(event.event_type), event.tool_id && [": ", h("strong", {}, event.tool_id)]),
@@ -90,6 +91,7 @@ async function show() {
     if (!render) page.root.append(empty("Page not found", "", h("a", { href: "#/overview" }, "Go to the overview")));
     else if (name === "tools" && id) await toolPage(page, id);
     else if (name === "assessments" && id === "new") await newAssessmentPage(page);
+    else if (name === "assessments" && id?.startsWith("group-")) await groupPage(page, id);
     else if (name === "assessments" && id) await assessmentPage(page, id, loadTimeline);
     else await render(page);
   } catch (error) { page.root.append(problem(error, show)); }

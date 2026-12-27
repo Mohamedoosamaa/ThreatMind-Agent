@@ -99,7 +99,7 @@ def test_the_real_answers_of_a_vulnerable_system(monkeypatch):
         if item.kind == "confirmed_vulnerability":
             assert item.recommendation and item.references and item.evidence["script_output"] and item.evidence["state"] == "VULNERABLE"
     # The commands, the scripts and the raw answers are kept.
-    assert [entry["outcome"] for entry in result.details["commands"]] == ["completed", "completed"] and result.details["scripts_run"]
+    assert [entry["outcome"] for entry in result.details["commands"]] == ["completed", "completed"] and result.details["scripts_with_answer"] and set(result.details["scripts_with_answer"]) <= set(result.details["scripts"])
     assert [item["text"] for item in result.raw_evidence] == STAGES
 
 

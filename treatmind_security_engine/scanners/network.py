@@ -320,7 +320,7 @@ class NmapScanner(NetworkScanner):
             counted = sum(port["state"] == "open" for host in result["hosts"] for port in host["ports"])
             message = "Nmap scan completed." if not incomplete else "Nmap scan completed in part: " + "; ".join(item["reason"] for item in incomplete)[:400]
             return ToolExecution(self.name, ExecutionStatus.COMPLETED, message, findings, self._elapsed(),
-                                 details=details(open_ports=counted, hosts=len(result["hosts"]), scripts_run=result.get("scripts_run", []), script_errors=result.get("script_errors", []), results=_for_evidence(result)),
+                                 details=details(open_ports=counted, hosts=len(result["hosts"]), scripts_with_answer=result.get("scripts_with_answer", []), script_errors=result.get("script_errors", []), results=_for_evidence(result)),
                                  raw_evidence=self._raw_evidence)
         except TimeLimitReached as exc:
             return ToolExecution(self.name, ExecutionStatus.FAILED, f"Nmap scan failed: {exc}", duration_seconds=self._elapsed(),
@@ -348,7 +348,7 @@ class NmapScanner(NetworkScanner):
             parsed["script_errors"] = errors
         scripts = sorted({item.script for host in extras.values() for item in host.scripts if item.script in CHECKS_BY_SCRIPT})
         if scripts:
-            parsed["scripts_run"] = scripts
+            parsed["scripts_with_answer"] = scripts  # Nmap names a script only if it had something to say; "scripts" lists what was asked for
 
     def parse_results(self, scanner):
         parsed = {"target": self.target.identifier, "profile": self.profile, "hosts": [], "statistics": {}}

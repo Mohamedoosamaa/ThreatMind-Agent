@@ -111,6 +111,89 @@ def test_the_menu_works_with_the_keyboard_on_a_phone(site):
     assert site.evaluate("document.activeElement.id") == "menu-button"
 
 
+# ---- the execution log
+def test_the_log_shows_real_lines_can_be_paused_filtered_and_downloaded(site):
+    site.set_viewport_size({"width": 1280, "height": 850})
+    from test_platform_api import call, log_request
+    identifier = call(site.board, "/api/v1/assessments", log_request())[1]["assessment_id"]
+    _open(site, "assessments/" + identifier)
+    site.wait_for_selector(".console-line.success:has-text('Assessment completed')")  # through the live stream, without a reload
+    stored = call(site.board, f"/api/v1/assessments/{identifier}/console")[1]["items"]
+    assert site.locator(".console-text").all_inner_texts() == [item["text"] for item in stored]
+    site.select_option(".console select", "problems")
+    shown = site.locator(".console-line:visible .console-kind").all_inner_texts()
+    assert shown and set(shown) <= {"WARNING", "ERROR"}
+    site.select_option(".console select", "all")
+    site.get_by_role("button", name="Pause scrolling").click()
+    site.board.platform.console.write(identifier, "info", "One more line <b>as text</b>")
+    site.get_by_role("button", name="Resume (1 new line)").click()
+    assert site.locator(".console-line b").count() == 0 and "<b>as text</b>" in site.locator(".console-text").last.inner_text()
+    assert site.evaluate("(() => { const view = document.querySelector('.console-view'); return view.scrollHeight - view.scrollTop - view.clientHeight < 24; })()")
+    with site.expect_download() as download:
+        site.get_by_role("button", name="Download log").click()
+    assert "Assessment completed" in open(download.value.path(), encoding="utf-8").read()
+    assert site.locator(".console input, .console textarea").count() == 0  # it takes no commands
+
+
+def test_a_command_can_be_copied_and_its_output_folded(site):
+    from treatmind_security_engine.core.execution_monitor import ConsoleMessage
+    from test_platform_api import call, log_request
+    identifier = call(site.board, "/api/v1/assessments", log_request())[1]["assessment_id"]
+    site.board.controller.wait(identifier, 60)
+    for message in (ConsoleMessage("command", "tool --check target"), ConsoleMessage("output", "first", "stdout"), ConsoleMessage("output", "second", "stdout"), ConsoleMessage("exit", "Ended", data={"exit_code": 0})):
+        site.board.platform.console.message(identifier, "step-x", "tool", message)
+    _open(site, "assessments/" + identifier)
+    site.context.grant_permissions(["clipboard-read", "clipboard-write"])
+    site.get_by_role("button", name="Copy command").click()
+    assert site.evaluate("navigator.clipboard.readText()") == "tool --check target"
+    site.get_by_role("button", name="Hide output").click()
+    assert site.locator(".console-line.output:visible").count() == 0
+    site.get_by_role("button", name="Show 2 lines of output").click()
+    assert site.locator(".console-line.output:visible").count() == 2
+
+
+# ---- several targets
+def test_an_assessment_of_several_targets_from_the_form_to_the_report(site):
+    (site.board.evidence / "second.log").write_text("Jan 1 00:00:00 host sshd[1]: Accepted password for a from 192.0.2.1 port 1 ssh2\n")
+    site.problems.clear()
+    _open(site, "assessments")
+    _open(site, "assessments/new?type=log")
+    site.select_option("#identifier", "auth.log")
+    site.click("text=Add another target")
+    site.select_option("#identifier", "second.log")
+    site.click("text=Add another target")
+    assert site.locator(".target-card").count() == 3
+    site.get_by_role("button", name="Remove target 3").click()
+    site.get_by_role("button", name="Edit target 1").click()
+    assert site.locator("#identifier").input_value() == "auth.log" and "second.log" in site.locator("section[aria-label='Target 2']").inner_text()
+    site.fill("#name", "Two logs")
+    site.fill("#objective", "Find attacks")
+    site.check("#confirm")
+    for width in (1280, 390):
+        site.set_viewport_size({"width": width, "height": 850})
+        assert site.evaluate("document.documentElement.scrollWidth - innerWidth") == 0
+    site.set_viewport_size({"width": 1280, "height": 850})
+    site.click("button[type=submit]")
+    site.wait_for_selector(".tile .badge:has-text('Completed'), .tile .badge:has-text('Partly completed')", timeout=60_000)
+    assert site.locator("#page-title").inner_text() == "Two logs" and "2 of 2" in site.locator(".tile", has_text="Targets ended").inner_text()
+    site.wait_for_selector(".console-line:has-text('All targets have ended')")
+    assert site.locator(".console-where:has-text('2. second.log')").count() > 0
+    for width in (1280, 390):
+        site.set_viewport_size({"width": width, "height": 850})
+        assert site.evaluate("document.documentElement.scrollWidth - innerWidth") == 0
+    site.set_viewport_size({"width": 1280, "height": 850})
+    with site.expect_download() as download:
+        site.click("button[aria-label='Create HTML report']")
+    assert download.value.failure() is None and "Two logs" in open(download.value.path(), encoding="utf-8").read()
+    site.click("a:has-text('1. auth.log')")
+    site.wait_for_selector("text=Target 1 of")
+    text = site.locator(".completeness").inner_text()
+    assert "Assessment completed" in text and "All tools that ran finished" in text and "Coverage complete" in text
+    _open(site, "assessments")
+    assert site.locator("a:has-text('Two logs')").count() == 1
+    assert site.problems == []
+
+
 def test_an_ended_session_leads_to_the_login_page(site):
     with site.board.server.auth_lock:
         site.board.server.sessions.clear()

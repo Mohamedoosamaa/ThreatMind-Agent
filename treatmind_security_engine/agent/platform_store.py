@@ -15,9 +15,10 @@ from pathlib import Path
 from threading import RLock
 from typing import Any, Iterable
 
-from ..core.assessment import STATIC_TOOLS, ConfidenceAssessor
+from ..core.assessment import ConfidenceAssessor, origin_of
 from ..events.service import append_system_event, ensure_event_log
 from ..events.models import EventSeverity
+from .console import limit_text
 from .evidence import redact_secrets
 from .schemas import validate_identifier
 
@@ -134,12 +135,11 @@ class PlatformStore:
                  item.cwe, item.cve, json.dumps(redact_secrets(item.evidence, items=50, text=1000), ensure_ascii=False)[:65536],
                  item.timestamp) for item in execution.findings]
         details = execution.details if isinstance(getattr(execution, "details", None), dict) else {}
-        mode = str(details.get("evidence_mode") or "unknown").casefold()
         more = [(assessment_id, item.finding_id, json.dumps(redact_secrets({
             "kind": item.kind, "cvss_score": item.cvss_score, "cvss_version": item.cvss_version, "cvss_vector": item.cvss_vector, "affected_product": item.affected_product,
             "affected_version": item.affected_version, "detection_method": item.detection_method, "verification_status": item.verification_status, "references": item.references[:20],
             "confidence_explained": ConfidenceAssessor().explain(item.confidence, item.evidence, getattr(execution.status, "value", str(execution.status)),
-                                                                 "static" if mode == "unknown" and tool_id in STATIC_TOOLS else mode, item.classification)}), ensure_ascii=False))
+                                                                 origin_of(tool_id, details.get("evidence_mode"), item.evidence.get("evidence_mode")), item.classification)}), ensure_ascii=False))
                 for item in execution.findings]
         if rows:
             def store(connection):
@@ -234,7 +234,7 @@ class PlatformStore:
         severities, coverage = {name: 0 for name in SEVERITIES}, {}
         scores = []
         for row in self._rows("SELECT position,target_type,identifier,scope_json,objective,options_json,state,assessment_id,reason FROM assessment_group_targets WHERE group_id=? ORDER BY position", (group_id,)):
-            item = {**self._group_target(row), "assessment_state": None, "steps_total": None, "steps_finished": 0, "findings": 0, "evidence": 0, "risk_score": None, "severity_counts": None, "coverage": None, "running_tool": None,
+            item = {**self._group_target(row), "assessment_state": None, "steps_total": None, "steps_finished": 0, "findings": 0, "evidence": 0, "risk_score": None, "severity_counts": None, "coverage": None, "running_tool": None, "running_since": None, "running_step": None,
                     "started_at": None, "ended_at": None}
             if item["assessment_id"]:
                 try:
@@ -244,8 +244,10 @@ class PlatformStore:
                 if found:
                     summary = (found["coverage"] or {}).get("summary")
                     item.update(assessment_state=found["state"], steps_total=found["steps_total"], steps_finished=found["steps_finished"], findings=found["finding_count"], evidence=found["evidence_count"],
-                                risk_score=found["risk_score"], severity_counts=found["severity_counts"], coverage=summary, started_at=found["started_at"], ended_at=found["ended_at"],
-                                running_tool=next((step["tool_id"] for step in found["steps"] if step["status"] == "RUNNING"), None) if found["state"] == "RUNNING" else None)
+                                risk_score=found["risk_score"], severity_counts=found["severity_counts"], coverage=summary, started_at=found["started_at"], ended_at=found["ended_at"])
+                    running = next((step for step in found["steps"] if step["status"] == "RUNNING"), None) if found["state"] in ("RUNNING", "CANCELLING") else None
+                    if running:
+                        item.update(running_tool=running["tool_id"], running_since=running["started_at"], running_step=running["step_id"])
                     totals["tools_executed"] += sum(step["status"] in ("COMPLETED", "FAILED", "CANCELLED") for step in found["steps"])
                     totals["findings"] += found["finding_count"]
                     totals["evidence"] += found["evidence_count"]
@@ -401,6 +403,7 @@ class PlatformStore:
             self._ASSESSMENT + where + " ORDER BY a.created_at DESC,a.assessment_id DESC LIMIT ? OFFSET ?", (*values, limit, offset))]
         for item in items:
             item["severity_counts"] = self.severity_counts(item["assessment_id"])
+            item["group"] = self.group_of(item["assessment_id"])
         return {"items": items, "total": total, "limit": limit, "offset": offset}
 
     def assessment(self, assessment_id: str) -> dict[str, Any]:
@@ -435,10 +438,12 @@ class PlatformStore:
             else:
                 entry.update(status=payload.get("status") or {"tool.interrupted": "FAILED"}.get(row["event_type"], "FAILED"),
                              finished_at=row["timestamp"], duration_seconds=payload.get("duration_seconds"),
-                             finding_count=payload.get("finding_count"), timed_out=payload.get("timed_out", False))
+                             finding_count=payload.get("finding_count"), timed_out=payload.get("timed_out", False), incomplete=payload.get("incomplete"),
+                             message=payload.get("message") if payload.get("incomplete") or row["event_type"] != "tool.completed" else None,
+                             limit_text=limit_text(payload["limit_reached"]) if payload.get("limit_reached") else None)
         return [{"step_id": step["step_id"], "tool_id": step["tool_id"], "operation_id": step["operation_id"],
                  "status": None, "started_at": None, "finished_at": None, "duration_seconds": None, "finding_count": None,
-                 "timed_out": False, **outcome.get(step["step_id"], {})} for step in steps]
+                 "timed_out": False, "incomplete": None, "message": None, "limit_text": None, **outcome.get(step["step_id"], {})} for step in steps]
 
     def assessment_states(self) -> dict[str, int]:
         return {row[0]: row[1] for row in self._rows("SELECT state,COUNT(*) FROM assessments GROUP BY state")}

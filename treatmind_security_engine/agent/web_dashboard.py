@@ -221,7 +221,7 @@ _FRONTEND_ASSETS = {
     "icon.svg": ("image/svg+xml", "icon.svg"),
     **{name: ("text/javascript; charset=utf-8", name) for name in (
         "app.js", "core.js", "charts.js", "live.js", "pages-overview.js", "pages-tools.js", "pages-assessments.js",
-        "pages-results.js", "pages-events.js", "preview.js", "page-key.js", "basic.js")},
+        "pages-results.js", "pages-events.js", "preview.js", "page-key.js", "basic.js", "console.js", "pages-groups.js", "target-form.js")},
 }
 
 # Browsers send a cookie to every port of this machine, so another local program can receive the session cookie. No setting

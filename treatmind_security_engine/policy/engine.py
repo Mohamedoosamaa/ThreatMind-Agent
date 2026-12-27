@@ -254,7 +254,7 @@ class PolicyEngine:
         if availability is None:
             return decision(PolicyDecisionType.DENY, "availability_unknown", "Tool availability could not be inspected; policy fails closed.", definition)
         if availability.state is not ToolAvailabilityState.AVAILABLE:
-            return decision(PolicyDecisionType.DENY, "tool_unavailable", f"Tool prerequisites are unavailable: {availability.state.value}. {_missing(tool_id, availability)}".strip(), definition)
+            return decision(PolicyDecisionType.DENY, "tool_unavailable", f"This tool is not ready here. {_missing(tool_id, availability)}".strip(), definition)
         # Inspector callbacks may mutate the registry through a closure. Re-read
         # the binding after the callback and fail closed on any metadata change.
         current = self.registry.get(tool_id)
