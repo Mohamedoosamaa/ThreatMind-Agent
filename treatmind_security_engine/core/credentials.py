@@ -112,6 +112,14 @@ def scrub(text: str, environment: Mapping[str, str] | None = None) -> str:
     return text
 
 
+def redact_text(text: str, environment: Mapping[str, str] | None = None) -> str:
+    """``scrub``, and also everything that looks like a secret although its value is not known: assignments, sign-in headers, tokens and private keys."""
+    from ..reporting.generator import _INLINE_ASSIGNMENT, _INLINE_SECRET, _JWT, _PEM, _URL_SECRET_PARAMETER, _URL_USERINFO
+    text = _PEM.sub("[REDACTED PRIVATE KEY]", scrub(text, environment))
+    text = _INLINE_ASSIGNMENT.sub(r"\1\2[REDACTED]", _INLINE_SECRET.sub(r"\1[REDACTED]", text))
+    return _JWT.sub("[REDACTED TOKEN]", _URL_SECRET_PARAMETER.sub(r"\1[REDACTED]", _URL_USERINFO.sub(r"\1[REDACTED]@", text)))
+
+
 def scrub_value(value: Any, environment: Mapping[str, str] | None = None) -> Any:
     """``scrub`` for nested results. Keys are kept."""
     if isinstance(value, str):

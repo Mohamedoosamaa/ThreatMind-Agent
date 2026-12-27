@@ -93,6 +93,14 @@ def dns_settings() -> DnsSettings:
     return DnsSettings(servers, "" if servers else "No DNS server is configured.")
 
 
+def is_network(text: str) -> bool:
+    """A range such as 192.0.2.0/24. It is no name, so nobody has to be asked about it."""
+    try:
+        return "/" in text and bool(ipaddress.ip_network(text, strict=False))
+    except ValueError:
+        return False
+
+
 def is_address(name: str) -> bool:
     try:
         ipaddress.ip_address(name.strip("[]").split("%")[0])

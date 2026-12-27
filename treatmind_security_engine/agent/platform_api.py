@@ -140,9 +140,21 @@ class PlatformAPI:
                         raise ApiError(409, result["refused"][0]["reason"])
                     return 202, result
                 case ["assessments", "preview"]:
-                    return 200, self._controller().preview(body)
+                    return 200, self._groups().preview(body) if "targets" in body else self._controller().preview(body)
                 case ["assessments"]:
+                    if "targets" in body:
+                        return 202, {"group_id": self._groups().start(body), "state": "RUNNING"}
                     return 202, {"assessment_id": self._controller().start(body), "state": "READY"}
+                case ["assessment-groups", group_id, "cancel"]:
+                    _fields(body, ())
+                    if not self._groups().cancel(validate_identifier(group_id, "group_id")):
+                        raise ApiError(409, "This assessment can no longer be cancelled.")
+                    return 202, {"group_id": group_id, "cancellation_requested": True}
+                case ["assessment-groups", group_id, "reports"]:
+                    _fields(body, ("format",))
+                    if body.get("format") not in ("json", "html", "csv", "pdf"):
+                        raise ApiError(400, "format must be json, html, csv or pdf.")
+                    return 201, self.platform.group_report(validate_identifier(group_id, "group_id"), body["format"])
                 case ["assessments", assessment_id, "cancel"]:
                     _fields(body, ())
                     accepted = self._controller().cancel(validate_identifier(assessment_id, "assessment_id"))
@@ -167,6 +179,10 @@ class PlatformAPI:
             raise ApiError(409, _message(exc)) from exc
         except sqlite3.Error as exc:
             raise ApiError(503, "The database could not answer this request.") from exc
+
+    def _groups(self):
+        self._controller()
+        return self.platform.groups
 
     def _controller(self):
         if self.platform.controller is None:
@@ -227,6 +243,8 @@ class PlatformAPI:
                                           state=query.choice("state", [item.value for item in AssessmentState]),
                                           target_type=query.text("target_type"), search=query.text("search"))
         assessment_id = validate_identifier(rest[0], "assessment_id")
+        if rest[1:] == ["console"]:
+            return self._console(self.store.console, assessment_id, values)
         _end(rest[1:]), Query(values, ())
         value = self.store.assessment(assessment_id)
         controller = self.platform.controller
@@ -236,15 +254,53 @@ class PlatformAPI:
         value["report_reason"] = None if value["can_report"] else self._report_reason(value)
         return value
 
+    def _console(self, read, identifier: str, values):
+        """Lines of an execution log after a number. A page asks again with ``next_after`` until ``more`` is false."""
+        query = Query(values, ("after", "limit"))
+        self.platform.console.flush()
+        return read(identifier, after=query.number("after", 0, 0, 2**62), limit=query.number("limit", 1000, 1, 2000))
+
+    def _get_assessment_groups(self, rest, values):
+        if not rest:
+            query = Query(values, ("limit", "offset", "search"))
+            return self.store.groups(limit=query.number("limit", 25, 1, 100), offset=query.number("offset", 0, 0, 10**9), search=query.text("search"))
+        group_id = validate_identifier(rest[0], "group_id")
+        if rest[1:] == ["console"]:
+            return self._console(self.store.group_console, group_id, values)
+        _end(rest[1:]), Query(values, ())
+        value = self.store.group(group_id)
+        controller = self.platform.controller
+        value["can_cancel"] = controller is not None and value["state"] == "RUNNING"
+        value["can_report"] = controller is not None and controller.report_output_dir is not None and value["state"] != "RUNNING"
+        value["unavailable_formats"] = {} if find_spec("reportlab") else {"pdf": "PDF reports need the ReportLab package (pip install \"treatmind-security-engine[reporting]\")."}
+        value["report_reason"] = None if value["can_report"] else "Reports are made when every target has ended." if value["state"] == "RUNNING" else "No report directory is configured."
+        return value
+
+    def console_text(self, kind: str, identifier: str) -> str:
+        """The complete execution log as text, for a download."""
+        read = self.store.group_console if kind == "assessment-groups" else self.store.console
+        self.platform.console.flush()
+        lines, after = [f"TreatMind execution log of {identifier}", "Times are UTC. Secrets were removed before the lines were stored.", ""], 0
+        names = {item["assessment_id"]: f"target {item['position']}" for item in self.store.group(identifier)["targets"]} if kind == "assessment-groups" else {}
+        while True:
+            page = read(identifier, after=after, limit=2000)
+            for item in page["items"]:
+                where = " ".join(filter(None, (names.get(item["assessment_id"]), item["tool_id"])))
+                sign = "$ " if item["kind"] == "command" else ""
+                lines.append(f"[{item['timestamp'][:23].replace('T', ' ')}] {item['kind'].upper():7} {('[' + where + '] ') if where else ''}{sign}{item['text']}")
+            after = page["next_after"]
+            if not page["more"]:
+                return "\n".join(lines) + "\n"
+
     def _report_reason(self, value) -> str:
         controller = self.platform.controller
         if controller is None:
             return "This dashboard is read-only."
         if controller.report_output_dir is None:
             return "No report directory is configured."
-        if value["state"] != "COMPLETED":
-            return "Reports need a completed assessment."
-        return "Results are kept in memory for reports, and the dashboard has restarted since. Run the assessment again to create one."
+        if value["state"] in ("CREATED", "VALIDATING", "PLANNING", "READY", "RUNNING", "CANCELLING"):
+            return "A report can be made when the assessment has ended."
+        return "There is no result to report: the assessment ended before anything ran, or it comes from a version that did not keep results."
 
     def _get_target_types(self, rest, values):
         _end(rest), Query(values, ())
@@ -443,6 +499,7 @@ def stream_events(handler, api: PlatformAPI, values: Mapping[str, list[str]], se
             cursor = position["pruned_through"]
         control("ready", {"position": cursor})
         last_write = monotonic()
+        signal_version, told = api.events.signals()
         while True:
             if api.platform.stopping:
                 control("closing", {"reason": "server_stopping"})
@@ -455,6 +512,13 @@ def stream_events(handler, api: PlatformAPI, values: Mapping[str, list[str]], se
             for event in events:
                 send(f"id: {event['log_id']}\ndata: {json.dumps(event, ensure_ascii=False, separators=(',', ':'))}\n\n")
                 cursor = event["log_id"]
+                last_write = monotonic()
+            # New lines in the log of an assessment. The page then reads them by number, so none is lost or doubled.
+            signal_version, latest = api.events.signals()
+            grown = {name: value for name, value in latest.items() if told.get(name) != value}
+            if grown:
+                told = latest
+                control("console", {"assessments": grown})
                 last_write = monotonic()
             if len(events) == 100:
                 continue
@@ -469,6 +533,6 @@ def stream_events(handler, api: PlatformAPI, values: Mapping[str, list[str]], se
                 last_write = monotonic()
                 remaining = HEARTBEAT_SECONDS
             if not api.platform.stopping:
-                api.events.wait(cursor, remaining)
+                api.events.wait(cursor, remaining, signal_version)
     except (OSError, RuntimeError, sqlite3.Error):
         return  # the client left or stopped reading, or the log closed during shutdown

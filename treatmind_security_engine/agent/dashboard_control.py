@@ -11,11 +11,18 @@ from time import monotonic
 from typing import Any, Mapping
 from uuid import uuid4
 
+from .assessment_results import build_result
 from .runtime import AgentRuntime, AssessmentState
 from ..core import credentials
 from ..core.private_files import private_directory
+from ..events.models import EventType
 from ..policy.approvals import APPROVAL_SECONDS, REQUEST_RISK, TEXT_VERSION, Approval
 from ..policy.engine import AssessmentContext
+from ..registry.defaults import trusted_execution_binding
+from ..registry.readiness import explain
+from ..reporting import ReportGenerator
+from ..reporting.generator import PreparedReport
+from ..scanners.network import MAXIMUM_PROCESS_SECONDS, NmapScanner
 from ..targets import (ArtifactTarget, AuthenticationTarget, BinaryTarget, CaptureTarget, CertificateTarget, ConfigTarget,
                        DirectoryTarget, DockerTarget, DomainTarget, HostTarget, InterfaceTarget, IPAddressTarget, LogTarget,
                        ManifestTarget, MemoryTarget, NetworkTarget, WebTarget)
@@ -28,12 +35,23 @@ EVIDENCE_TARGETS = {"artifact": ArtifactTarget, "log": LogTarget, "config": Conf
                     "binary": BinaryTarget}
 
 
+def _ports(value) -> bool:
+    return isinstance(value, str) and len(value) <= 500 and bool(NmapScanner.normalize_ports(value))
+
+
+def _seconds(value) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool) and 1 <= value <= MAXIMUM_PROCESS_SECONDS
+
+
 _FIELDS = {"target_type", "identifier", "authorized_scope", "objective"}
 _OPTIONS = {"web": {"follow_redirects": (True, False), "page_code": ("off", "read", "change"), "isolated_test_environment": (True, False)},
-            "nmap": {"profile": ("discovery", "safe", "connect", "full_safe")}}
+            "nmap": {"profile": ("discovery", "safe", "connect", "full_safe", "custom", "vulnerability"), "ports": _ports, "timeout": _seconds, "host_timeout": _seconds},
+            # What the target offers. Tools that log on to or negotiate with a service need to be told about it.
+            "services": {"smb": (True, False)}}
 _ANSWERS = {"preview_id", "approvals", "consents", "acknowledged"}
 _ASKING_CODES = {"approval_required", "consent_required", "acknowledgement_required"}
-MAXIMUM_OPEN_PREVIEWS = 64
+MAXIMUM_OPEN_PREVIEWS = 256
+REMEMBERED_RESULTS = 64
 
 
 class RuntimeDashboardController:
@@ -66,6 +84,9 @@ class RuntimeDashboardController:
         self._target_classes = dict(self._TARGETS)
         self.evidence_root: Path | None = None
         self.target_recorder = None
+        self.answers_recorder = None            # told what a person allowed, before the assessment starts
+        self.result_store = None                # keeps results beyond this process
+        self._results: dict[str, dict[str, Any]] = {}
         self._previews: dict[str, dict[str, Any]] = {}
 
     def enable_platform_targets(self, evidence_root: str | Path | None = None) -> None:
@@ -90,11 +111,25 @@ class RuntimeDashboardController:
         return str(path)
 
     def can_report(self, assessment_id: str) -> bool:
-        """Whether this process still holds the results a report is built from."""
+        """Whether there is a result to make a report of. It exists for every assessment that ran, also after a restart."""
+        if self.report_output_dir is None:
+            return False
         with self._lock:
-            future = self._futures.get(assessment_id)
-        return (self.report_output_dir is not None and future is not None and future.done() and not future.cancelled()
-                and future.exception() is None and future.result().record.state is AssessmentState.COMPLETED)
+            if assessment_id in self._results:
+                return True
+        return self.result_store is not None and self.result_store.has_result(assessment_id)
+
+    def result(self, assessment_id: str) -> dict[str, Any]:
+        """The content of the report. KeyError for an unknown assessment, RuntimeError while it runs."""
+        with self._lock:
+            found, future = self._results.get(assessment_id), self._futures.get(assessment_id)
+        if found is not None:
+            return found
+        if self.result_store is not None and self.result_store.has_result(assessment_id):
+            return self.result_store.load_result(assessment_id)
+        if future is None:
+            raise KeyError(assessment_id)
+        raise RuntimeError("assessment execution is still running" if not future.done() else "this assessment has no result to report")
 
     def _read_request(self, request: Mapping[str, Any], optional: set[str]):
         """(target, identifier, scope, objective) from a request of the API. Raises ValueError for anything unexpected."""
@@ -124,6 +159,8 @@ class RuntimeDashboardController:
             identifier = self._evidence_path(identifier)
             scope = [self._evidence_path(item) for item in scope]
         target = self._target_classes[target_type](identifier, target_type, list(scope))
+        services = options.pop("services", {})
+        target.available_services = [name for name, offered in services.items() if offered]
         if options:
             target.scanner_options = options
         return target, identifier, scope, objective
@@ -138,9 +175,25 @@ class RuntimeDashboardController:
             if group not in _OPTIONS or not isinstance(settings, Mapping):
                 raise ValueError("options contain an unsupported field")
             for name, setting in settings.items():
-                if name not in _OPTIONS[group] or not any(setting is item or (isinstance(item, str) and setting == item) for item in _OPTIONS[group][name]):
+                allowed = _OPTIONS[group].get(name, ())
+                if not (allowed(setting) if callable(allowed) else any(setting is item or (isinstance(item, str) and setting == item) for item in allowed)):
                     raise ValueError(f"option {group}.{name} has an unsupported value"[:120])
         return {group: dict(settings) for group, settings in value.items() if settings}
+
+    def check_request(self, request: Mapping[str, Any]) -> None:
+        """Whether the target, its scope and its options are acceptable. Raises ValueError; contacts nothing."""
+        self._read_request(request, {"options"} | _ANSWERS)[0].validate()
+
+    def _describe(self, definition, target) -> dict[str, Any]:
+        """What a person needs to know about a tool beside the decision: readiness, next steps and the time limit."""
+        registry = self.runtime.adapter.registry
+        found = {"readiness": None, "time_limit_seconds": None}
+        try:
+            found["readiness"] = explain(definition.tool_id, registry.availability(definition.tool_id)).to_dict()
+            found["time_limit_seconds"] = self.runtime.adapter.time_limit(trusted_execution_binding(definition.tool_id), target)
+        except Exception:
+            pass  # a registry of a program's own may know less; the decision itself is complete
+        return found
 
     def preview(self, request: Mapping[str, Any]) -> dict[str, Any]:
         """What this assessment would run, what needs an answer, and who would receive what. Nothing is contacted."""
@@ -161,7 +214,7 @@ class RuntimeDashboardController:
                     decision = self.runtime.planner.policy_engine.evaluate(context, definition.tool_id, operation_id, "preview", parameters={})
                     item = {"operation": f"{definition.tool_id}.{operation_id}", "tool_id": definition.tool_id, "name": definition.display_name,
                             "status": "run" if decision.decision.value == "ALLOW" else "ask" if decision.reason_code in _ASKING_CODES else "not_possible",
-                            "reason_code": decision.reason_code, "reason": credentials.scrub(decision.explanation), "preview": None}
+                            "reason_code": decision.reason_code, "reason": credentials.scrub(decision.explanation), "preview": None, **self._describe(definition, target)}
                     if item["status"] != "not_possible":
                         found = rules.evaluate(preview_id, definition.tool_id, operation_id, target)[2]
                         item["preview"] = found.to_dict() if found is not None else None
@@ -182,15 +235,17 @@ class RuntimeDashboardController:
                 "digests": {item["operation"]: item["preview"]["digest"] for item in operations if item["preview"]},
                 "recipients": {recipient["name"] for item in (*(entry["preview"] for entry in operations), provider) if item for recipient in item["recipients"]},
                 "addresses": {item["preview"]["acknowledge"] for item in operations if item["preview"] and item["preview"]["acknowledge"]}}
-        return {"preview_id": preview_id, "expires_in_seconds": APPROVAL_SECONDS, "operations": operations, "ai_provider": provider,
+        return {"preview_id": preview_id, "target": {"target_type": target.target_type, "identifier": request["identifier"], "authorized_scope": list(request["authorized_scope"])}, "expires_in_seconds": APPROVAL_SECONDS, "operations": operations, "ai_provider": provider,
                 "risk_text": REQUEST_RISK, "text_version": TEXT_VERSION, "audit_available": rules.audit is not None}
 
     @staticmethod
     def _fingerprint(request: Mapping[str, Any]) -> str:
         return json.dumps({key: request.get(key) for key in (*sorted(_FIELDS), "options")}, sort_keys=True)
 
-    def _answers(self, request: Mapping[str, Any]):
-        """The authorization from a person's answers. They must belong to a preview of exactly this request, which works once."""
+    def read_answers(self, request: Mapping[str, Any], *, consume: bool = True):
+        """The authorization from a person's answers, or None without answers. They must belong to a preview of exactly this request, which works once.
+
+        With ``consume=False``, only whether they are acceptable is checked."""
         if not _ANSWERS & set(request):
             return None
         rules = self.runtime.operation_rules
@@ -211,28 +266,54 @@ class RuntimeDashboardController:
             for name, shown in (("approvals", preview["digests"]), ("consents", preview["recipients"]), ("acknowledged", preview["addresses"])):
                 if any(item not in shown for item in values[name]):
                     raise ValueError(f"{name} contain something that the preview did not show")
+            if not consume:
+                return None
             del self._previews[request["preview_id"]]
         return rules.base.with_answers(approvals=[Approval(item, preview["digests"][item]) for item in values["approvals"]],
                                        consents=values["consents"], acknowledged=values["acknowledged"])
 
     def start(self, request: Mapping[str, Any]) -> str:
+        """Start one assessment. Refused when all places are taken."""
         with self._lock:
             if self._closed:
                 raise RuntimeError("dashboard controller is shutting down")
-        target, identifier, scope, objective = self._read_request(request, {"options"} | _ANSWERS)
+        parts = self._read_request(request, {"options"} | _ANSWERS)
         if not self._slots.acquire(blocking=False):
             raise RuntimeError("dashboard assessment capacity is full")
         assessment_id = "assessment-" + str(uuid4())
         try:
-            authorization = self._answers(request)
+            authorization = self.read_answers(request)
+        except Exception:
+            self._slots.release()
+            raise
+        return self._begin(assessment_id, parts, authorization)
+
+    def start_target(self, request: Mapping[str, Any], authorization, *, started=None, cancelled: Event | None = None) -> str | None:
+        """Start one target of a group as soon as a place is free. ``started`` is told the ID before anything runs. None if it was cancelled while it waited."""
+        parts = self._read_request(request, {"options"})
+        while not self._slots.acquire(timeout=0.25):
+            if cancelled is not None and cancelled.is_set():
+                return None
+            if self._closed:
+                raise RuntimeError("dashboard controller is shutting down")
+        return self._begin("assessment-" + str(uuid4()), parts, authorization, started)
+
+    def _begin(self, assessment_id: str, parts, authorization, started=None) -> str:
+        """Plan and queue. The place that the caller took is given back when the assessment has ended or could not be planned."""
+        target, identifier, scope, objective = parts
+        try:
             if self.target_recorder is not None:
                 self.target_recorder(assessment_id, identifier, scope, objective)
+            if self.answers_recorder is not None:
+                self.answers_recorder(assessment_id, target.target_type, self._shown(target, identifier), [self._shown(target, item) for item in scope], authorization.described() if authorization is not None else [])
+            if started is not None:
+                started(assessment_id)
             prepared = self.runtime.prepare(target, objective, assessment_id, **({"authorization": authorization} if authorization else {}))
             with self._lock:
                 if self._closed:
                     self.runtime.lifecycle.request_cancellation(assessment_id)
                     raise RuntimeError("dashboard controller is shutting down")
-                future = self._executor.submit(self.runtime.execute, assessment_id, target, prepared.plan)
+                future = self._executor.submit(self._execute, assessment_id, target, prepared.plan)
                 self._futures[assessment_id] = future
                 self._targets[assessment_id] = deepcopy(target)
                 future.add_done_callback(lambda _future: self._slots.release())
@@ -241,6 +322,28 @@ class RuntimeDashboardController:
             if assessment_id not in self._futures:
                 self._slots.release()
             raise
+
+    def _shown(self, target, value: str) -> str:
+        """Evidence files by their name in the evidence folder, without the folders of this computer."""
+        root = self.evidence_root
+        if target.target_type in EVIDENCE_TARGETS and root is not None and Path(value).is_relative_to(root):
+            return Path(value).relative_to(root).as_posix()
+        return value
+
+    def _execute(self, assessment_id: str, target, plan):
+        """Run it, then keep the content of its report, however it ended."""
+        execution = self.runtime.execute(assessment_id, target, plan)
+        try:
+            result = build_result(self.runtime.repository, assessment_id, target, execution)
+            if self.result_store is not None:
+                self.result_store.save_result(assessment_id, result)
+            with self._lock:
+                self._results[assessment_id] = result
+                while len(self._results) > REMEMBERED_RESULTS:
+                    self._results.pop(next(iter(self._results)))
+        except Exception:
+            self.runtime.observer_errors += 1  # shown in system health; the assessment itself is complete
+        return execution
 
     def cancel(self, assessment_id: str) -> bool:
         return self.runtime.lifecycle.request_cancellation(assessment_id)
@@ -260,44 +363,7 @@ class RuntimeDashboardController:
             raise ValueError("unsupported report format")
         if self.report_output_dir is None:
             raise RuntimeError("report output directory is not configured")
-        with self._lock:
-            future = self._futures.get(assessment_id)
-            target = deepcopy(self._targets.get(assessment_id))
-        if future is None or target is None:
-            raise KeyError(assessment_id)
-        if not future.done():
-            raise RuntimeError("assessment execution is still running")
-        execution = future.result()
-        if execution.record.state is not AssessmentState.COMPLETED:
-            raise RuntimeError("reports require a completed assessment")
-
-        from ..core.assessment import FindingCorrelator, FindingDeduplicator, FindingNormalizer, RiskAssessmentEngine
-        from ..core.result import AssessmentResult
-        from ..reporting import ReportGenerator
-        from ..events.models import EventType
-        from .evidence import EvidenceReference
-
-        engine_results = tuple(item for item in execution.engine_results
-                               if isinstance(item, AssessmentResult))
-        merged = AssessmentResult(target.target_id, list(target.authorized_scope),
-                                  started_at=(execution.record.started_at.isoformat()
-                                              if execution.record.started_at else execution.record.created_at.isoformat()),
-                                  completed_at=(execution.record.ended_at.isoformat()
-                                                if execution.record.ended_at else execution.record.updated_at.isoformat()),
-                                  assessment_id=assessment_id)
-        merged.executions = [tool_execution for item in engine_results for tool_execution in item.executions]
-        normalized = FindingNormalizer().normalize(merged.executions, target)
-        deduplicated = FindingDeduplicator().deduplicate(normalized)
-        correlated = FindingCorrelator().correlate(deduplicated)
-        merged.consolidated = RiskAssessmentEngine().assess(
-            deduplicated, assessment_id, target, list(target.authorized_scope), merged.started_at,
-            merged.completed_at, merged.executions, correlated)
-        references = []
-        for event in self.runtime.repository.events(assessment_id):
-            if event.event_type is EventType.EVIDENCE_COLLECTED:
-                references.append(EvidenceReference(
-                    event.payload["evidence_id"], assessment_id, event.tool_id,
-                    event.payload["sha256"], event.payload["byte_size"], event.timestamp))
+        content = PreparedReport(self.result(assessment_id))
         private_directory(self.report_output_dir)
         report_root = self.report_output_dir.resolve(strict=True)
         assessment_dir = report_root / assessment_id
@@ -305,9 +371,7 @@ class RuntimeDashboardController:
         assessment_dir = assessment_dir.resolve(strict=True)
         if not assessment_dir.is_relative_to(report_root):
             raise RuntimeError("report assessment directory escaped configured output root")
-        path = ReportGenerator().generate(
-            merged, format, assessment_dir,
-            evidence_references=tuple(references))
+        path = ReportGenerator().generate(content, format, assessment_dir)
         report_bytes = path.read_bytes()
         if len(report_bytes) > 10 * 1024 * 1024:
             raise RuntimeError("generated report exceeds dashboard download limit")

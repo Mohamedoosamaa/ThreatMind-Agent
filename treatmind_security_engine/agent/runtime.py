@@ -17,7 +17,9 @@ from threading import Condition, Event, RLock, Thread, get_ident
 from typing import Any, Callable, Protocol
 from uuid import uuid4
 
+from ..core.coverage import outcome_of
 from ..core.private_files import open_private, private_database
+from ..core.result import AssessmentResult
 from ..events.models import AgentEvent, EventSeverity, EventType
 from ..events.service import append_agent_event, ensure_event_log
 from ..policy.engine import AssessmentContext
@@ -25,7 +27,7 @@ from ..targets.base_target import BaseTarget
 from .coverage import CoverageReport, ExecutionOutcome
 from .engine_adapter import EngineAdapter, OperationLeftOut, ToolSelection
 from .fallback import FallbackOutcome
-from .evidence import EvidenceRecord, EvidenceReference, MAX_EVIDENCE_BYTES, execution_evidence
+from .evidence import EvidenceRecord, EvidenceReference, MAX_EVIDENCE_BYTES, execution_evidence, raw_evidence_parts, redact_secrets
 from .models import AgentPlan, TargetReference
 from .planner import DeterministicPlanner, PlanningResult
 from .providers import PlannerUnavailableError
@@ -81,6 +83,14 @@ class LifecycleError(RuntimeError):
 
 class InvalidTransitionError(LifecycleError):
     pass
+
+
+class AssessmentProblem(RuntimeError):
+    """An assessment ended without the result it was meant to have. ``code`` is stable; the message is written for people and holds no data."""
+
+    def __init__(self, code: str, message: str):
+        super().__init__(message)
+        self.code = code
 
 
 class PersistenceError(RuntimeError):
@@ -652,8 +662,10 @@ class SQLiteAssessmentRepository:
         self._renew_lease()
         validate_identifier(assessment_id, "assessment_id")
         with self._lock, self._transaction():
-            self._read_record(assessment_id)
-            self._assert_assessment_owner(assessment_id)
+            record = self._read_record(assessment_id)
+            # An assessment belongs to the process that runs it. A report of an ended one changes nothing about it, so a later process may add that.
+            if not (event_type is EventType.REPORT_GENERATED and record.state in TERMINAL_STATES and current_step is None):
+                self._assert_assessment_owner(assessment_id)
             if current_step is not None:
                 validate_identifier(current_step, "current_step")
                 self._connection.execute("UPDATE assessments SET current_step=?,updated_at=? WHERE assessment_id=?",
@@ -1117,16 +1129,17 @@ class AssessmentLifecycleManager:
             return self.event_bus.start_execution(assessment_id, supplied_plan)
 
     def fail(self, assessment_id: str, error: BaseException | str) -> AssessmentRecord:
-        code = error if isinstance(error, str) else type(error).__name__
+        code = error if isinstance(error, str) else error.code if isinstance(error, AssessmentProblem) else type(error).__name__
+        message = str(error) if isinstance(error, AssessmentProblem) else f"An internal error stopped the assessment ({code[:80]}). Its details were not stored, because they could contain private data."
         try:
             validate_identifier(code, "failure_code")
         except ValueError:
             code = "assessment_error"
         with self._lock_for(assessment_id):
             return self.event_bus.transition(
-                assessment_id, AssessmentState.FAILED, {"failure_code": code},
+                assessment_id, AssessmentState.FAILED, {"failure_code": code, "failure_message": message},
                 failure_code=code,
-                failure_message="Assessment failed; sensitive exception details were not persisted.")[0]
+                failure_message=message)[0]
 
     def request_cancellation(self, assessment_id: str) -> bool:
         lock = self._lock_for(assessment_id)
@@ -1206,6 +1219,24 @@ class AssessmentExecution:
     engine_results: tuple[Any, ...]
 
 
+class _StepMonitor:
+    """Connects one running tool with the console, and lets a cancellation stop it."""
+
+    def __init__(self, runtime: "AgentRuntime", assessment_id: str, step):
+        self._runtime, self._assessment_id, self._step = runtime, assessment_id, step
+
+    def cancelled(self) -> bool:
+        return self._runtime.lifecycle.cancellation_requested(self._assessment_id)
+
+    def receive(self, message) -> None:
+        observer = self._runtime.console_observer
+        if observer is not None:
+            try:
+                observer(self._assessment_id, self._step.step_id, self._step.tool_id, message)
+            except Exception:
+                self._runtime.observer_errors += 1
+
+
 class AgentRuntime:
     """Coordinates validation, deterministic planning, adapter execution, and lifecycle events."""
 
@@ -1225,6 +1256,8 @@ class AgentRuntime:
         # Opt-in platform behavior; library callers keep the original behavior.
         self.capture_evidence = False
         self.execution_observer: Callable[[str, str, Any], Any] | None = None
+        # Receives (assessment, step, tool, ConsoleMessage) while a tool runs.
+        self.console_observer: Callable[[str, str, str, Any], Any] | None = None
         self.observer_errors = 0
 
     def _observe(self, assessment_id: str, tool_id: str, execution: Any) -> None:
@@ -1351,14 +1384,23 @@ class AgentRuntime:
         if planned is None:
             return
         outcomes: dict[str, ExecutionOutcome] = {}
+        explanations: dict[str, str] = {}
+        started = set()
         for event in events:
             if event.tool_id is None:
                 continue
-            if event.event_type is EventType.TOOL_COMPLETED:
-                outcomes.setdefault(event.tool_id, ExecutionOutcome.COMPLETED)
-            elif event.event_type is EventType.TOOL_FAILED:
-                outcomes[event.tool_id] = ExecutionOutcome.FAILED
-        report = CoverageReport.from_payload(thaw_json(planned.payload)).with_execution(outcomes)
+            if event.event_type is EventType.TOOL_STARTED:
+                started.add(event.tool_id)
+            elif event.event_type in (EventType.TOOL_COMPLETED, EventType.TOOL_FAILED, EventType.TOOL_SKIPPED):
+                outcome = ExecutionOutcome(event.payload["outcome"]) if "outcome" in event.payload else (
+                    ExecutionOutcome.COMPLETED if event.event_type is EventType.TOOL_COMPLETED else
+                    ExecutionOutcome.FAILED if event.event_type is EventType.TOOL_FAILED else ExecutionOutcome.SKIPPED)
+                if outcomes.get(event.tool_id) in (None, ExecutionOutcome.COMPLETED):  # one failed part counts more than a completed one
+                    outcomes[event.tool_id] = outcome
+                    if outcome is not ExecutionOutcome.COMPLETED and event.payload.get("message"):
+                        explanations[event.tool_id] = event.payload["message"]
+        otherwise = ExecutionOutcome.CANCELLED if self.lifecycle.cancellation_requested(assessment_id) else ExecutionOutcome.NOT_EXECUTED
+        report = CoverageReport.from_payload(thaw_json(planned.payload)).with_execution(outcomes, explanations, started, otherwise)
         self._record_coverage(assessment_id, report)
 
     def execute(self, assessment_id: str, target: BaseTarget, plan: AgentPlan | None = None) -> AssessmentExecution:
@@ -1385,38 +1427,57 @@ class AgentRuntime:
         _, plan = self.lifecycle.start_execution(assessment_id, supplied_plan)
         results = []
         completed_runs = declined_runs = 0
+        failed_tools: list[str] = []
+
+        def cancelled() -> AssessmentExecution:
+            try:
+                self._record_execution_coverage(assessment_id)
+            except Exception:
+                pass  # what was covered is advisory; the cancellation itself must be recorded
+            return AssessmentExecution(self.lifecycle.finish_cancellation(assessment_id), tuple(results))
         try:
             for step in plan.steps:
                 if self.lifecycle.cancellation_requested(assessment_id):
-                    return AssessmentExecution(self.lifecycle.finish_cancellation(assessment_id), tuple(results))
+                    return cancelled()
                 if not self.lifecycle.begin_step(assessment_id, step.step_id, step.tool_id, step.operation_id):
                     record = self.repository.get_assessment(assessment_id)
                     if record.state is AssessmentState.CANCELLING:
-                        record = self.lifecycle.finish_cancellation(assessment_id)
+                        return cancelled()
                     return AssessmentExecution(record, tuple(results))
                 try:
                     try:
                         result = self.adapter.run_assessment(
                             execution_target, [ToolSelection(step.tool_id, step.operation_id, assessment_id, step.step_id)],
-                            assessment_id=assessment_id)
+                            assessment_id=assessment_id, monitor=_StepMonitor(self, assessment_id, step))
                         results.append(result)
                     except OperationLeftOut as exc:
                         # An approval expired, or a setting changed after planning. Nothing was started.
                         declined_runs += 1
                         self.event_bus.emit(assessment_id, EventType.TOOL_SKIPPED,
-                                            {"step_id": step.step_id, "status": "SKIPPED", "reason_code": exc.reason_code,
+                                            {"step_id": step.step_id, "status": "SKIPPED", "reason_code": exc.reason_code, "outcome": ExecutionOutcome.NOT_APPROVED.value,
+                                             "message": str(redact_secrets(str(exc)))[:500],
                                              "outcome_certainty": "not_started", "automatic_retry": False, "recovery": "approval_required"},
                                             tool_id=step.tool_id, severity=EventSeverity.WARNING)
                         continue
                     except Exception as exc:
                         # The engine may have partially executed; never retry or fall back automatically.
                         self.event_bus.emit(assessment_id, EventType.TOOL_FAILED,
-                                            {"step_id": step.step_id, "error_type": type(exc).__name__,
+                                            {"step_id": step.step_id, "error_type": type(exc).__name__, "outcome": ExecutionOutcome.FAILED.value,
                                              "outcome_certainty": "uncertain", "automatic_retry": False,
                                              "recovery": "operator_review_required"},
                                             tool_id=step.tool_id, severity=EventSeverity.ERROR)
-                        raise
-                    failed = False
+                        # The other tools do not depend on this one, so they still run.
+                        failed_tools.append(step.tool_id)
+                        continue
+                    if isinstance(result, AssessmentResult) and not result.executions:
+                        # The engine found no scanner for this target, so nothing was started.
+                        declined_runs += 1
+                        self.event_bus.emit(assessment_id, EventType.TOOL_SKIPPED,
+                                            {"step_id": step.step_id, "status": "SKIPPED", "outcome": ExecutionOutcome.SKIPPED.value, "message": "The tool does not suit this target.",
+                                             "outcome_certainty": "not_started", "automatic_retry": False, "recovery": "not_required"},
+                                            tool_id=step.tool_id, severity=EventSeverity.WARNING)
+                    elif not hasattr(result, "executions"):
+                        completed_runs += 1  # an engine of a program's own that returned without an error and without details
                     for execution in getattr(result, "executions", ()):
                         status = getattr(execution.status, "value", str(execution.status))
                         # The scanner looked at this input and declined it before starting, for example a
@@ -1424,11 +1485,14 @@ class AgentRuntime:
                         declined = status in ("NOT_SUPPORTED", "SKIPPED")
                         event_type = (EventType.TOOL_COMPLETED if status == "COMPLETED" else
                                       EventType.TOOL_SKIPPED if declined else EventType.TOOL_FAILED)
-                        failed = failed or not (status == "COMPLETED" or declined)
+                        details = getattr(execution, "details", None) or {}
+                        stopped_by_person = details.get("cancelled") is True
+                        if not (status == "COMPLETED" or declined or stopped_by_person) and step.tool_id not in failed_tools:
+                            failed_tools.append(step.tool_id)
                         completed_runs += status == "COMPLETED"
                         declined_runs += declined
                         self._observe(assessment_id, step.tool_id, execution)
-                        payload = {"step_id": step.step_id, "status": status,
+                        payload = {"step_id": step.step_id, "status": "CANCELLED" if stopped_by_person else status, "outcome": outcome_of(status, details).value,
                                    "duration_seconds": max(0.0, float(execution.duration_seconds)),
                                    "finding_count": len(execution.findings)}
                         if status != "COMPLETED":
@@ -1438,7 +1502,14 @@ class AgentRuntime:
                                             "automatic_retry": False, "recovery": "operator_review_required"})
                         if declined:
                             payload["recovery"] = "not_required"
-                        details = getattr(execution, "details", None) or {}
+                        if status != "COMPLETED" or details.get("incomplete"):
+                            payload["message"] = str(redact_secrets(str(execution.message)))[:500]
+                        if isinstance(details.get("limit_reached"), dict):
+                            payload["limit_reached"] = {"limit": str(details["limit_reached"].get("limit"))[:32], "seconds": details["limit_reached"].get("seconds")}
+                        elif details.get("timed_out") is True:
+                            payload["limit_reached"] = {"limit": "deadline", "seconds": details.get("timeout_seconds")}
+                        if isinstance(details.get("incomplete"), list):
+                            payload["incomplete"] = [{"part": str(item.get("part"))[:120], "reason": str(item.get("reason") or "")[:300], "limit": item.get("limit"), "seconds": item.get("seconds")} for item in details["incomplete"][:20]]
                         if details.get("left_out"):
                             payload.update(reason_code=str(details["left_out"])[:64], recovery="approval_required")
                         if isinstance(details.get("control"), dict):
@@ -1451,13 +1522,17 @@ class AgentRuntime:
                             if payload["timed_out"]:
                                 payload["termination"] = str(details.get("termination", "unknown"))[:32]
                         self.event_bus.emit(assessment_id, event_type, payload, tool_id=step.tool_id,
-                                            severity=(None if status == "COMPLETED" else
-                                                      EventSeverity.WARNING if declined else EventSeverity.ERROR))
+                                            severity=(EventSeverity.WARNING if declined or stopped_by_person or (status == "COMPLETED" and details.get("incomplete")) else
+                                                      None if status == "COMPLETED" else EventSeverity.ERROR))
                         if self.capture_evidence and status == "COMPLETED":
                             self.event_bus.collect_evidence(assessment_id, step.tool_id, execution_evidence(execution))
+                        if self.capture_evidence:
+                            for item in getattr(execution, "raw_evidence", ()):
+                                for part in raw_evidence_parts(item):
+                                    self.event_bus.collect_evidence(assessment_id, step.tool_id, part)
                         for finding in execution.findings:
                             self.event_bus.emit(assessment_id, EventType.FINDING_CREATED,
-                                                {"finding_id": finding.finding_id,
+                                                {"finding_id": finding.finding_id, "title": str(redact_secrets(finding.title))[:300], "kind": getattr(finding, "kind", None), "cve": getattr(finding, "cve", None),
                                                  "severity": getattr(finding.severity, "value", str(finding.severity))},
                                                 tool_id=step.tool_id)
                     consolidated = getattr(result, "consolidated", None)
@@ -1468,19 +1543,21 @@ class AgentRuntime:
                 finally:
                     self.lifecycle.end_step(assessment_id)
                 if self.lifecycle.cancellation_requested(assessment_id):
-                    return AssessmentExecution(self.lifecycle.finish_cancellation(assessment_id), tuple(results))
-                if failed:
-                    raise RuntimeError("scanner_execution_failed")
-            if declined_runs and not completed_runs:
-                # Every tool declined the target. Reporting success would hide that nothing was assessed.
-                raise RuntimeError("no_scanner_completed")
+                    return cancelled()
+            if failed_tools:
+                raise AssessmentProblem("tool_failed", f"{', '.join(failed_tools)} failed." + (
+                    f" {completed_runs} other tool{'s' if completed_runs != 1 else ''} completed; the results are kept." if completed_runs else " No tool completed."))
+            if not completed_runs:
+                # Reporting success would hide that nothing was assessed.
+                raise AssessmentProblem("nothing_assessed", "Every planned tool declined this target, so nothing was assessed." if declined_runs else
+                                        "No tool ran: none is ready and allowed for this target. The coverage names the reason for each one. Nothing was assessed.")
             self._record_execution_coverage(assessment_id)
             completed = self.lifecycle.transition(assessment_id, AssessmentState.COMPLETED)
             return AssessmentExecution(completed, tuple(results))
         except Exception as exc:
             current = self.repository.get_assessment(assessment_id)
             if current.state is AssessmentState.CANCELLING and self.lifecycle.cancellation_requested(assessment_id):
-                return AssessmentExecution(self.lifecycle.finish_cancellation(assessment_id), tuple(results))
+                return cancelled()
             if current.state is AssessmentState.RUNNING:
                 try:
                     self._record_execution_coverage(assessment_id)

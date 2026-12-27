@@ -129,6 +129,16 @@ class ExecutionPolicyConfig:
         return cls(tuple(operations), mode)
 
 
+def _missing(tool_id: str, availability) -> str:
+    """The reason and the next step for people. Names only."""
+    from ..registry.readiness import explain
+    try:
+        readiness = explain(tool_id, availability)
+    except Exception:  # an inspector of a program's own may return something else; the decision does not depend on the text
+        return ""
+    return " ".join((readiness.reason, *readiness.steps)) if readiness.category != "ready" else ""
+
+
 _NO_POLICY = ("No policy was named. This internal part allows only its built-in list. Use create_runtime() or SecurityEngine.")
 
 
@@ -244,7 +254,7 @@ class PolicyEngine:
         if availability is None:
             return decision(PolicyDecisionType.DENY, "availability_unknown", "Tool availability could not be inspected; policy fails closed.", definition)
         if availability.state is not ToolAvailabilityState.AVAILABLE:
-            return decision(PolicyDecisionType.DENY, "tool_unavailable", f"Tool prerequisites are unavailable: {availability.state.value}.", definition)
+            return decision(PolicyDecisionType.DENY, "tool_unavailable", f"Tool prerequisites are unavailable: {availability.state.value}. {_missing(tool_id, availability)}".strip(), definition)
         # Inspector callbacks may mutate the registry through a closure. Re-read
         # the binding after the callback and fail closed on any metadata change.
         current = self.registry.get(tool_id)

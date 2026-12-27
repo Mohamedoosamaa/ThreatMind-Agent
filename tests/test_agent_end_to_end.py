@@ -3,7 +3,7 @@ from treatmind_security_engine.agent.models import TargetReference
 from treatmind_security_engine.agent.planner import DeterministicPlanner
 from treatmind_security_engine.agent.runtime import AssessmentLifecycleManager, AssessmentState, AgentRuntime, EventBus, SQLiteAssessmentRepository
 from treatmind_security_engine.agent.workflows import WorkflowService, default_workflow_catalog
-from treatmind_security_engine.core.result import AssessmentResult
+from treatmind_security_engine.core.result import AssessmentResult, ExecutionStatus, ToolExecution
 from treatmind_security_engine.engine import SecurityEngine
 from treatmind_security_engine.policy.engine import AssessmentContext
 from treatmind_security_engine.registry.models import OperationalReadiness, ToolAvailability, ToolAvailabilityState
@@ -27,7 +27,7 @@ class EvidenceRecordingEngine(SecurityEngine):
     def run_assessment(self, target, scope=None, scanners=None):
         self.evidence = self.bus.collect_evidence(
             self.assessment_id, "netaddr", {"summary": "synthetic engine result"})
-        return AssessmentResult(target.target_id, list(target.authorized_scope), assessment_id=self.assessment_id)
+        return AssessmentResult(target.target_id, list(target.authorized_scope), [ToolExecution(name, ExecutionStatus.COMPLETED) for name in scanners or ()], assessment_id=self.assessment_id)
 
 
 def test_synthetic_workflow_to_persisted_evidence_report_flow(tmp_path):

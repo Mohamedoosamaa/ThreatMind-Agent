@@ -37,10 +37,12 @@ import multiprocessing
 import os
 import pickle
 import signal
+import threading
 import time
 from dataclasses import dataclass
 
 from .base_scanner import attach_collected_details
+from .execution_monitor import ConsoleMessage, listen_in_process, listening
 from .result import ExecutionStatus, ToolExecution
 
 START_METHOD_ENV = "TREATMIND_SCANNER_START_METHOD"
@@ -76,7 +78,51 @@ class ScannerDeadline:
                 raise ValueError(f"{name} must be between 0 and 3600 seconds")
 
 
-def _child_main(scanner, connection, start_gate=None, limits=None) -> None:
+def _speak_through(connection):
+    """A sink for the messages of a running tool. The result uses the same pipe and comes last."""
+    lock = threading.Lock()
+
+    def send(message: ConsoleMessage) -> None:
+        with lock:
+            connection.send(("console", message))
+    return send, lock
+
+
+# How often a waiting parent looks whether the tool was cancelled.
+CANCEL_CHECK_SECONDS = 0.25
+
+
+def _wait_for_result(receiver, process, deadline_seconds: float, monitor) -> tuple[str, tuple | None]:
+    """Pass messages on until the result arrives. Returns ("result", message), ("timeout", None) or ("cancelled", None)."""
+    end = time.monotonic() + deadline_seconds
+    while True:
+        if monitor is not None and monitor.cancelled():
+            return "cancelled", None
+        remaining = end - time.monotonic()
+        if remaining <= 0:
+            return "timeout", None
+        if not receiver.poll(min(remaining, CANCEL_CHECK_SECONDS) if monitor is not None else remaining):
+            continue
+        try:
+            message = receiver.recv()
+        except (EOFError, OSError):
+            return "result", None
+        if message[0] != "console":
+            return "result", message
+        if monitor is not None:
+            try:
+                monitor.receive(message[1])
+            except Exception:
+                pass  # what a listener does with a line never changes the result
+
+
+def _cancelled(name: str, started: float, base: dict, termination: str, confirmed: bool) -> ToolExecution:
+    return ToolExecution(name, ExecutionStatus.FAILED, "The assessment was cancelled, so the tool was stopped" + (" together with its programs." if confirmed else ", but its end could not be confirmed."),
+                         duration_seconds=round(time.monotonic() - started, 4),
+                         details={**base, "timed_out": False, "cancelled": True, "termination": termination, "outcome_certainty": "uncertain", "automatic_retry": False})
+
+
+def _child_main(scanner, connection, start_gate=None, limits=None, live=False) -> None:
     # A new process group lets the parent terminate helper programs too.
     if hasattr(os, "setsid"):
         try:
@@ -94,6 +140,10 @@ def _child_main(scanner, connection, start_gate=None, limits=None) -> None:
     # Object, so the parent's deadline still stops it.
     multiprocessing.current_process().daemon = False
     message = None
+    send_lock = threading.Lock()
+    if live:
+        sink, send_lock = _speak_through(connection)
+        listen_in_process(sink)
     try:
         from . import tool_environment
         from .run_guard import Limit
@@ -119,15 +169,17 @@ def _child_main(scanner, connection, start_gate=None, limits=None) -> None:
             scanner.cleanup()
         except Exception:
             pass
-    try:
-        connection.send(message)
-    except Exception as exc:  # unpicklable result
+    listen_in_process(None)  # nothing may follow the result
+    with send_lock:
         try:
-            connection.send(("error", "UnserializableResult", type(exc).__name__))
-        except Exception:
-            pass
-    finally:
-        connection.close()
+            connection.send(message)
+        except Exception as exc:  # unpicklable result
+            try:
+                connection.send(("error", "UnserializableResult", type(exc).__name__))
+            except Exception:
+                pass
+        finally:
+            connection.close()
 
 
 def _signal_group(process, sig) -> None:
@@ -319,7 +371,7 @@ def _windows_not_started(name: str, error: BaseException, *, child_stopped: bool
     )
 
 
-def _run_windows_isolated(scanner, deadline: ScannerDeadline, context, name: str) -> ToolExecution:
+def _run_windows_isolated(scanner, deadline: ScannerDeadline, context, name: str, monitor=None) -> ToolExecution:
     """Run a spawned scanner behind a startup gate and inside a kill-on-close job."""
     try:
         receiver, sender = context.Pipe(duplex=False)
@@ -340,7 +392,7 @@ def _run_windows_isolated(scanner, deadline: ScannerDeadline, context, name: str
     gate = None
     try:
         gate = context.Event()
-        process = context.Process(target=_child_main, args=(scanner, sender, gate),
+        process = context.Process(target=_child_main, args=(scanner, sender, gate, None, monitor is not None),
                                   name=f"treatmind-scan-{name}", daemon=True)
         process.start()
         sender.close()
@@ -354,17 +406,15 @@ def _run_windows_isolated(scanner, deadline: ScannerDeadline, context, name: str
             scanner_released = True
             gate.set()
             remaining = max(0.0, deadline.timeout_seconds - (time.monotonic() - started))
-            message = None
-            timed_out = not receiver.poll(remaining)
-            if not timed_out:
-                try:
-                    message = receiver.recv()
-                except (EOFError, OSError):
-                    message = None
+            ended, message = _wait_for_result(receiver, process, remaining, monitor)
+            timed_out = ended == "timeout"
 
             base = {"isolation": "spawn", "timeout_seconds": float(deadline.timeout_seconds),
                     "timeout_enforced": False}
-            if timed_out:
+            if ended == "cancelled":
+                confirmed = _terminate_windows_job(job, process, deadline.grace_seconds)
+                result = _cancelled(name, started, {**base, "timeout_enforced": confirmed}, "job_terminated" if confirmed else "unconfirmed", confirmed)
+            elif timed_out:
                 confirmed = _terminate_windows_job(job, process, deadline.grace_seconds)
                 result = ToolExecution(
                     name, ExecutionStatus.FAILED,
@@ -468,8 +518,12 @@ def _run_windows_isolated(scanner, deadline: ScannerDeadline, context, name: str
     return result
 
 
-def run_scan_isolated(scanner, deadline: ScannerDeadline, *, start_method: str | None = None, limits=None) -> ToolExecution:
-    """Run ``scanner.run_scan()`` in a child process bounded by ``deadline``, and by ``limits`` (``run_guard.RunLimits``) if given."""
+def run_scan_isolated(scanner, deadline: ScannerDeadline, *, start_method: str | None = None, limits=None, monitor=None) -> ToolExecution:
+    """Run ``scanner.run_scan()`` in a child process bounded by ``deadline``, and by ``limits`` (``run_guard.RunLimits``) if given.
+
+    ``monitor`` (``execution_monitor.ExecutionMonitor``) receives the commands and output while the tool runs, and can cancel it.
+    A cancelled tool is stopped like one that exceeded its deadline: with every program it started.
+    """
     if not isinstance(deadline, ScannerDeadline):
         raise TypeError("deadline must be a ScannerDeadline")
     method = start_method or default_start_method()
@@ -494,9 +548,9 @@ def run_scan_isolated(scanner, deadline: ScannerDeadline, *, start_method: str |
         if limits is not None:
             return ToolExecution(name, ExecutionStatus.NOT_SUPPORTED, "The limit for this operation does not exist on Windows; it was not started.",
                                  details={"isolation": method, "outcome_certainty": "not_started"})
-        return _run_windows_isolated(scanner, deadline, context, name)
+        return _run_windows_isolated(scanner, deadline, context, name, monitor)
     receiver, sender = context.Pipe(duplex=False)
-    process = context.Process(target=_child_main, args=(scanner, sender) if limits is None else (scanner, sender, None, limits),
+    process = context.Process(target=_child_main, args=(scanner, sender, None, limits, monitor is not None),
                               name=f"treatmind-scan-{name}", daemon=True)
     started = time.monotonic()
     try:
@@ -510,23 +564,20 @@ def run_scan_isolated(scanner, deadline: ScannerDeadline, *, start_method: str |
                                       "outcome_certainty": "not_started"})
     sender.close()
     message = None
-    timed_out = False
+    ended = "cancelled"  # also if waiting itself is interrupted
     try:
-        if receiver.poll(deadline.timeout_seconds):
-            try:
-                message = receiver.recv()
-            except (EOFError, OSError):
-                message = None
-        else:
-            timed_out = True
+        ended, message = _wait_for_result(receiver, process, deadline.timeout_seconds, monitor)
     finally:
-        stop = _terminate(process, deadline.grace_seconds) if timed_out else None
-        if not timed_out:
+        timed_out = ended == "timeout"
+        stop = _terminate(process, deadline.grace_seconds) if ended != "result" else None
+        if ended == "result":
             process.join(deadline.grace_seconds)
             exit_stop = _terminate(process, deadline.grace_seconds)
         receiver.close()
     elapsed = round(time.monotonic() - started, 4)
     base = {"isolation": method, "timeout_seconds": float(deadline.timeout_seconds), "timeout_enforced": True}
+    if ended == "cancelled":
+        return _cancelled(name, started, base, stop, stop in ("terminated", "killed", "exited"))
     if timed_out:
         return ToolExecution(
             name, ExecutionStatus.FAILED,
@@ -557,3 +608,9 @@ def run_scan_isolated(scanner, deadline: ScannerDeadline, *, start_method: str |
         details["post_result_termination"] = exit_stop
     execution.details = details
     return execution
+
+
+def run_scan_here(scanner, monitor=None) -> ToolExecution:
+    """Run ``scanner.run_scan()`` in this process. Its output is reported; it cannot be cancelled."""
+    with listening(monitor.receive if monitor is not None else None):
+        return attach_collected_details(scanner, scanner.run_scan())

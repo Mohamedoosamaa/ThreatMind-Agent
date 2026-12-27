@@ -6,6 +6,7 @@ from typing import Any
 
 from .coverage import CoverageReport, build_coverage
 from .enums import PlanningMode
+from .evidence import redact_secrets
 from .fallback import RECOVERABLE_CAPABILITY_FAILURES, ToolFallbackDecision, ToolFallbackSelector
 from .models import AgentPlan, AgentPlanStep, TargetReference
 from ..policy.engine import AssessmentContext, ExecutionConstraints, ExecutionPolicyConfig, PolicyEngine, RequestedExecutionMode
@@ -154,9 +155,10 @@ class DeterministicPlanner:
                      for definition in sorted(self.registry.definitions(), key=lambda item: item.tool_id)
                      if target_type in definition.supported_target_types
                      for operation_id in sorted(definition.supported_operation_ids)]
-        reasons = {}
+        reasons, explanations = {}, {}
         for item in decisions:
             reasons.setdefault((item.tool_id, item.operation_id), item.reason_code)
+            explanations.setdefault((item.tool_id, item.operation_id), str(redact_secrets(item.explanation))[:600])
         return build_coverage(target_type, plan.planning_mode.value, requested,
                               ((step.tool_id, step.operation_id) for step in plan.steps), reasons, fallbacks,
-                              {record.tool_id: record.status.value for record in capabilities})
+                              {record.tool_id: record.status.value for record in capabilities}, explanations)

@@ -122,8 +122,8 @@ def test_uncertain_scanner_failure_is_recorded_and_never_retried_or_replaced(tmp
     prepared = runtime.prepare(target, "Inspect", "assessment-uncertain")
     run = runtime.execute("assessment-uncertain", target, prepared.plan)
     assert run.record.state is AssessmentState.FAILED
-    # Execution stops at the first uncertain failure: exactly one engine call, no retry, no alternative.
-    assert len(engine.calls) == 1
+    # Every planned tool runs once, also after the failure of another one. None is tried again, and no substitute is chosen.
+    assert sorted(engine.calls) == sorted((step.tool_id,) for step in prepared.plan.steps) and len(set(engine.calls)) == len(engine.calls)
     events = bus.replay("assessment-uncertain")
     started = next(index for index, event in enumerate(events) if event.event_type is EventType.ASSESSMENT_STARTED)
     after = events[started:]
@@ -133,7 +133,7 @@ def test_uncertain_scanner_failure_is_recorded_and_never_retried_or_replaced(tmp
     assert failure.payload["outcome_certainty"] == "uncertain"
     assert failure.payload["automatic_retry"] is False
     assert failure.payload["recovery"] == "operator_review_required"
-    assert [event.event_type for event in after].count(EventType.TOOL_STARTED) == 1
+    assert [event.event_type for event in after].count(EventType.TOOL_STARTED) == len(prepared.plan.steps)
     executed = [event for event in after if event.event_type is EventType.COVERAGE_REPORTED]
     assert executed and executed[-1].payload["reduced"] is True
     repository.close()

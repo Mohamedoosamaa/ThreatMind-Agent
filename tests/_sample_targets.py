@@ -14,7 +14,7 @@ def sample_targets(directory: Path) -> dict:
     specification = file("api.json", '{"openapi":"3.0.0","info":{"title":"t","version":"1"},"paths":{"/items":{"get":{"responses":{"200":{"description":"ok"}}}}}}')
     log, capture, binary = file("a.log"), file("a.pcap"), file("a.bin")
     found = {
-        "network": t.NetworkTarget("192.0.2.10", "network", ["192.0.2.10"]),
+        "network": t.NetworkTarget("192.0.2.10", "network", ["192.0.2.10"], available_services=["smb"]),
         "web": t.WebTarget("https://192.0.2.10/", "web", ["192.0.2.10"]),
         "domain": t.DomainTarget("example.com", "domain", ["example.com"]),
         "ip": t.IPAddressTarget("192.0.2.10", "ip", ["192.0.2.10"]),

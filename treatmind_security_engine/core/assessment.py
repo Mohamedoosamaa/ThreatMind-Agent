@@ -10,13 +10,18 @@ from dataclasses import asdict, dataclass, field
 from difflib import SequenceMatcher
 from typing import Any
 
-from .result import ExecutionStatus, Finding, Severity, ToolExecution
+from .coverage import CoverageReport, coverage_from_executions
+from .result import ExecutionStatus, Finding, FindingKind, Severity, ToolExecution
 
 
 SEVERITY_ORDER = {"CRITICAL": 5, "HIGH": 4, "MEDIUM": 3, "LOW": 2, "INFORMATIONAL": 1, "UNKNOWN": 0}
+KIND_ORDER = {FindingKind.OBSERVATION.value: 0, FindingKind.POTENTIAL.value: 1, FindingKind.STRONG_INDICATION.value: 2, FindingKind.CONFIRMED.value: 3}
 SEVERITY_BASE = {"CRITICAL": 100.0, "HIGH": 80.0, "MEDIUM": 60.0, "LOW": 35.0, "INFORMATIONAL": 15.0, "UNKNOWN": 0.0}
 SEVERITY_ALIASES = {"INFO": "INFORMATIONAL", "INFORMATION": "INFORMATIONAL", "MODERATE": "MEDIUM", "WARNING": "MEDIUM", "ERROR": "HIGH"}
 STATUS_WEIGHT = {ExecutionStatus.COMPLETED.value: 1.0, ExecutionStatus.FAILED.value: 0.2}
+# How far the origin of a result supports it. "tool_output" is what a real tool reported about the real target.
+PROVENANCE = {"live": 1.0, "tool_output": 1.0, "static": 0.9, "local": 0.9, "unknown": 0.75, "unverified": 0.6, "mocked": 0.0}
+CONFIDENCE_FORMULA = "confidence of the tool x (0.4 + 0.6 x quality of the evidence) x origin of the result x completion of the run"
 STATIC_TOOLS = {"pefile", "lief", "capstone", "pwntools", "angr", "construct", "ropper"}
 CATEGORY_BY_TOOL = {
     "nmap": "network", "scapy": "network", "pyshark": "network", "dpkt": "network", "netaddr": "network", "netifaces": "network", "impacket": "infrastructure", "ldap3": "infrastructure", "docker": "infrastructure",
@@ -102,6 +107,7 @@ class NormalizedFinding:
     scanner_status: str
     evidence_mode: str
     original_finding: dict[str, Any]
+    confidence_explained: dict[str, Any] = field(default_factory=dict)
 
 
 @dataclass
@@ -133,6 +139,17 @@ class ConsolidatedFinding:
     risk_score: float = 0.0
     risk_level: str = "UNKNOWN"
     priority: int | None = None
+    source_confidence: float | None = None       # what the tool stated; the highest one if several tools agree
+    correlation_confidence: float | None = None  # of the strongest link to a finding of another tool; it does not change confidence_score
+    kind: str = FindingKind.OBSERVATION.value
+    cvss_score: float | None = None
+    cvss_version: str | None = None
+    cvss_vector: str | None = None
+    affected_product: str | None = None
+    affected_version: str | None = None
+    detection_methods: list[str] = field(default_factory=list)
+    verification_status: str = ""
+    target_type: str | None = None
 
 
 @dataclass
@@ -168,12 +185,20 @@ class ConsolidatedAssessment:
     assessment_warnings: list[str]
     evidence_references: list[dict[str, Any]]
     asset_risks: dict[str, dict[str, Any]]
+    coverage: dict[str, Any] = field(default_factory=dict)
+    status: dict[str, Any] = field(default_factory=dict)
+    findings_by_kind: dict[str, int] = field(default_factory=dict)
     risk_methodology: str = "severity_base × confidence × evidence_quality × evidence-backed exposure factor; scores capped at 100"
 
 
 class ConfidenceAssessor:
     """Confidence is independent of severity; mocks/unavailable runs never become confirmed."""
     def assess(self, raw_confidence: Any, evidence: dict[str, Any], status: str, mode: str, classification: str | None):
+        explained = self.explain(raw_confidence, evidence, status, mode, classification)
+        return explained["normalized_confidence"], explained["tier"], explained["evidence_quality"]
+
+    def explain(self, raw_confidence: Any, evidence: dict[str, Any], status: str, mode: str, classification: str | None) -> dict[str, Any]:
+        """Every number on the way from the confidence of the tool to the one in the report."""
         try:
             raw = float(raw_confidence)
             if not math.isfinite(raw):
@@ -182,13 +207,15 @@ class ConfidenceAssessor:
             raw = 0.5
         raw = min(1.0, max(0.0, raw))
         evidence_quality = _evidence_quality(evidence)
-        provenance_factor = {"live": 1.0, "static": 0.9, "local": 0.9, "unknown": 0.75, "unverified": 0.6, "mocked": 0.0}.get(mode, 0.6)
+        provenance_factor = PROVENANCE.get(mode, 0.6)
         completion_factor = STATUS_WEIGHT.get(status, 0.15)
         # A lack of evidence cannot raise confidence; empty evidence remains unverified.
-        score = raw * (0.4 + 0.6 * evidence_quality) * provenance_factor * completion_factor
+        evidence_factor = 0.4 + 0.6 * evidence_quality
+        score = raw * evidence_factor * provenance_factor * completion_factor
         explicit = bool(evidence.get("verified") is True or (classification or "").casefold().startswith("confirmed_"))
         tier = _confidence_band(score, status, mode, explicit, evidence_quality)
-        return round(score, 4), tier, evidence_quality
+        return {"source_confidence": round(raw, 4), "evidence_quality": evidence_quality, "evidence_factor": round(evidence_factor, 4), "origin": mode,
+                "origin_factor": provenance_factor, "completion_factor": completion_factor, "normalized_confidence": round(score, 4), "tier": tier, "formula": CONFIDENCE_FORMULA}
 
     @staticmethod
     def combine(items: list[NormalizedFinding]) -> tuple[float, str]:
@@ -239,14 +266,15 @@ class FindingNormalizer:
                 mode = str(details.get("evidence_mode") or evidence.get("evidence_mode") or ("static" if scanner in STATIC_TOOLS else "unknown")).casefold()
                 classification = _field(finding, "classification")
                 source_confidence = _field(finding, "confidence", 0.5)
-                confidence, tier, evidence_quality = self.confidence_assessor.assess(source_confidence, evidence, status, mode, classification)
+                explained = self.confidence_assessor.explain(source_confidence, evidence, status, mode, classification)
+                confidence, tier, evidence_quality = explained["normalized_confidence"], explained["tier"], explained["evidence_quality"]
                 source_target_id = str(_field(finding, "target_id", "") or target_id)
                 asset = next((str(evidence[k]) for k in ASSET_KEYS if evidence.get(k) not in (None, "", [], {})), None) or str(target_info.get("identifier") or source_target_id or "unknown")
                 endpoint = next((str(evidence[k]) for k in ENDPOINT_KEYS if evidence.get(k) not in (None, "", [], {})), None)
                 cve = _field(finding, "cve") or evidence.get("cve")
                 cwe = _field(finding, "cwe") or evidence.get("cwe")
                 refs = []
-                for value in [cve, cwe, *(evidence.get("references", []) if isinstance(evidence.get("references", []), list) else [])]:
+                for value in [cve, cwe, *(evidence.get("references", []) if isinstance(evidence.get("references", []), list) else []), *(_field(finding, "references") or [])]:
                     if value and str(value) not in refs:
                         refs.append(str(value))
                 category = _field(finding, "category") or evidence.get("category") or CATEGORY_BY_TOOL.get(scanner)
@@ -281,6 +309,7 @@ class FindingNormalizer:
                     scanner_status=status,
                     evidence_mode=mode,
                     original_finding=original,
+                    confidence_explained=explained,
                 ))
         return normalized
 
@@ -351,6 +380,9 @@ class FindingDeduplicator:
             evidence_records = [{"source_finding_id": x.source_finding_id, "source_scanner": x.source_scanner, "source_tool": x.source_tool, "scanner_status": x.scanner_status, "evidence_mode": x.evidence_mode, "evidence": copy.deepcopy(x.evidence)} for x in items]
             duplicate_reasons = sorted(duplicate_reasons_set)
             first = items[0]
+            strongest = max(items, key=lambda x: KIND_ORDER.get(x.original_finding.get("kind"), 0)).original_finding
+            scored = next((x.original_finding for x in items if x.original_finding.get("cvss_score") is not None), {})
+            product = next((x.original_finding for x in items if x.original_finding.get("affected_product")), {})
             output.append(ConsolidatedFinding(
                 canonical_finding_id=self._stable_id(items), title=first.title, description=first.description,
                 category=first.category, target_ids=sorted({x.target_id for x in items}),
@@ -369,6 +401,11 @@ class FindingDeduplicator:
                 classification=first.classification,
                 cve=next((x.cve for x in items if x.cve), None), cwe=next((x.cwe for x in items if x.cwe), None),
                 duplicate_reasons=duplicate_reasons, source_findings=items,
+                source_confidence=max(x.source_confidence for x in items), kind=strongest.get("kind") or FindingKind.OBSERVATION.value,
+                cvss_score=scored.get("cvss_score"), cvss_version=scored.get("cvss_version"), cvss_vector=scored.get("cvss_vector"),
+                affected_product=product.get("affected_product"), affected_version=product.get("affected_version"),
+                detection_methods=sorted({x.original_finding["detection_method"] for x in items if x.original_finding.get("detection_method")}),
+                verification_status=strongest.get("verification_status") or "", target_type=first.target.get("target_type"),
             ))
         output.sort(key=lambda x: x.canonical_finding_id)
         return output
@@ -478,7 +515,7 @@ class RiskAssessmentEngine:
             return 0.9
         return 1.0
 
-    def assess(self, findings: list[ConsolidatedFinding], assessment_id: str, target: Any, scope: list[str], started_at: str, completed_at: str, executions: list[ToolExecution], correlations: list[CorrelationGroup]) -> ConsolidatedAssessment:
+    def assess(self, findings: list[ConsolidatedFinding], assessment_id: str, target: Any, scope: list[str], started_at: str, completed_at: str, executions: list[ToolExecution], correlations: list[CorrelationGroup], *, coverage: CoverageReport | None = None, lifecycle: dict[str, Any] | None = None) -> ConsolidatedAssessment:
         for item in findings:
             evidence_factor = item.evidence_quality
             exposure_factor = self._exposure_factor(item.source_findings)
@@ -489,6 +526,9 @@ class RiskAssessmentEngine:
         for finding in findings:
             severity_counts[finding.severity] += 1
             risk_distribution[finding.risk_level] += 1
+        for finding in findings:
+            linked = [group.confidence_score for group in correlations if finding.canonical_finding_id in group.finding_ids]
+            finding.correlation_confidence = max(linked, default=None)
         asset_items: dict[str, list[ConsolidatedFinding]] = {}
         for finding in findings:
             asset_items.setdefault(finding.affected_asset or finding.target_ids[0], []).append(finding)
@@ -506,7 +546,8 @@ class RiskAssessmentEngine:
         if findings:
             average_confidence = round(sum(x.confidence_score for x in findings) / len(findings), 4)
             tier_counts = {tier: sum(1 for x in findings if x.confidence_tier == tier) for tier in ("Confirmed evidence", "Strong indication", "Weak indication", "Unverified result")}
-            confidence_summary = {"mean_score": average_confidence, "label": "Evidence confidence; not severity", "tier_counts": tier_counts}
+            confidence_summary = {"mean_score": average_confidence, "label": "Evidence confidence; not severity", "tier_counts": tier_counts,
+                                  "mean_source_confidence": round(sum(x.source_confidence or 0 for x in findings) / len(findings), 4), "formula": CONFIDENCE_FORMULA}
         else:
             confidence_summary = {"mean_score": None, "label": "Unverified result", "tier_counts": {"Confirmed evidence": 0, "Strong indication": 0, "Weak indication": 0, "Unverified result": 0}}
         counts = {status.value: 0 for status in ExecutionStatus}
@@ -527,6 +568,11 @@ class RiskAssessmentEngine:
                 warnings.append(f"Scanner {row['tool']} evidence is mocked and is not a real-world security finding.")
         if any(source.evidence_mode == "mocked" for item in findings for source in item.source_findings) and not any("evidence is mocked" in warning for warning in warnings):
             warnings.append("Mocked evidence was retained for traceability, marked unverified, and excluded from risk scoring.")
+        coverage = coverage or coverage_from_executions(getattr(target, "target_type", None), executions)
+        named = {row["tool"] for row in execution_rows if row["status"] != ExecutionStatus.COMPLETED.value}
+        for item in coverage.items:
+            if item.category not in (None, "successful") and item.tool_id not in named:
+                warnings.append(f"{item.tool_id} is not covered ({item.category.replace('_', ' ')}): {item.explanation or item.reason_code.replace('_', ' ')}"[:600])
         if not findings:
             warnings.append("No findings were returned; absence of findings does not establish that the target is secure.")
         if not executions:
@@ -535,17 +581,24 @@ class RiskAssessmentEngine:
         for item in findings:
             for record in item.evidence_records:
                 evidence_refs.append({"canonical_finding_id": item.canonical_finding_id, "source_finding_id": record["source_finding_id"], "source_scanner": record["source_scanner"], "source_tool": record["source_tool"], "evidence": copy.deepcopy(record["evidence"])})
+        # All tools that ran finished, and none of their results is made up. This is not the coverage of the assessment.
+        finished = bool(execution_rows) and all(x["status"] == ExecutionStatus.COMPLETED.value and x["evidence_mode"] != "mocked" for x in execution_rows) and not any(
+            source.evidence_mode == "mocked" for item in findings for source in item.source_findings)
         target_info = {"target_id": getattr(target, "target_id", ""), "target_type": getattr(target, "target_type", None), "identifier": getattr(target, "identifier", None), "scope": list(scope)}
         return ConsolidatedAssessment(
             assessment_id=assessment_id, target=target_info, assessed_at=completed_at or started_at,
             overall_risk_score=round(overall_score, 2), overall_risk_level=overall_level,
             confidence_summary=confidence_summary, total_findings=len(findings), findings_by_severity=severity_counts,
             deduplicated_findings=findings, correlated_finding_groups=correlations, prioritized_findings=prioritized,
-            scanner_execution_summary={"counts": counts, "executions": execution_rows, "risk_distribution": risk_distribution, "coverage_complete": all(x["status"] == ExecutionStatus.COMPLETED.value and x["evidence_mode"] != "mocked" for x in execution_rows) and bool(execution_rows) and not any(source.evidence_mode == "mocked" for item in findings for source in item.source_findings)},
+            scanner_execution_summary={"counts": counts, "executions": execution_rows, "risk_distribution": risk_distribution, "executed_scanners_complete": finished, "coverage_complete": finished and coverage.complete},
             successful_scanner_count=counts.get(ExecutionStatus.COMPLETED.value, 0),
             failed_scanner_count=counts.get(ExecutionStatus.FAILED.value, 0),
             skipped_scanner_count=counts.get(ExecutionStatus.SKIPPED.value, 0) + counts.get(ExecutionStatus.NOT_TESTED.value, 0),
             unavailable_scanner_count=counts.get(ExecutionStatus.NOT_INSTALLED.value, 0) + counts.get(ExecutionStatus.NOT_SUPPORTED.value, 0),
             configuration_required_scanner_count=counts.get(ExecutionStatus.REQUIRES_CONFIGURATION.value, 0),
             assessment_warnings=warnings, evidence_references=evidence_refs, asset_risks=asset_risks,
+            coverage={**coverage.summary(), "complete": finished and coverage.complete, "items": [item.to_dict() for item in coverage.items]},
+            status={"assessment_state": None, **(lifecycle or {}), "assessment_completed": (lifecycle or {}).get("assessment_completed", True), "scanner_execution_completed": finished,
+                    "coverage_complete": finished and coverage.complete},
+            findings_by_kind={kind.value: sum(x.kind == kind.value for x in findings) for kind in FindingKind},
         )

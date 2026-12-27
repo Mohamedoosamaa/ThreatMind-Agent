@@ -16,7 +16,7 @@ DEFAULT_TOOL_BINDINGS = (
     (_tool("dns", "DNS lookup", "Read DNS record metadata for a scoped hostname.", {"domain", "hostname"}, "lookup_records", ToolCategory.RED_TEAM), "dns"),
     (_tool("domain", "Domain normalization", "Normalize domain and URL host components locally.", {"domain", "hostname", "web", "api"}, "normalize_domain", ToolCategory.ANALYSIS), "domain"),
     (_tool("netaddr", "Network range analysis", "Analyze a scoped IP or CIDR without active probing.", {"network", "ip"}, "analyze_range", ToolCategory.ANALYSIS), "netaddr"),
-    (_tool("nmap", "Nmap network scan", "Perform an explicitly enabled, scope-bound Nmap TCP scan.", {"network", "ip"}, "scan_network", ToolCategory.RED_TEAM, 180, safety=SafetyClassification.RESTRICTED, maximum_timeout=360), "nmap"),
+    (_tool("nmap", "Nmap network scan", "Perform an explicitly enabled, scope-bound Nmap TCP scan.", {"network", "ip"}, "scan_network", ToolCategory.RED_TEAM, 180, safety=SafetyClassification.RESTRICTED, maximum_timeout=1860), "nmap"),
     (_tool("dpkt", "PCAP analysis", "Parse an authorized local packet capture offline.", {"pcap"}, "analyze_capture", ToolCategory.ANALYSIS), "dpkt"),
     (_tool("netifaces", "Interface inventory", "Read local interface and gateway metadata.", {"interface"}, "inventory_interfaces", ToolCategory.SHARED), "netifaces"),
     (_tool("requests", "HTTP metadata inspection", "Perform scoped HTTP HEAD and GET requests; GET may have target-side effects.", {"web"}, "inspect_http", ToolCategory.RED_TEAM, 8, safety=SafetyClassification.RESTRICTED, maximum_timeout=30), "requests"),

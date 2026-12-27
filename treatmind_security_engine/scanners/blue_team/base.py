@@ -13,6 +13,7 @@ from typing import Any, Iterable
 from urllib.parse import urlsplit
 
 from ...core.base_scanner import BaseScanner
+from ...core.execution_monitor import run_program
 from ...core.result import ExecutionStatus, Finding, Severity, ToolExecution
 from ...core.tool_environment import for_program_of
 
@@ -145,8 +146,9 @@ class DefensiveScanner(BaseScanner):
         if program is None:
             raise AdapterError(f"The '{arguments[0]}' executable was not found on PATH.")
         try:
-            result = subprocess.run([*start_command(program), *arguments[1:]], capture_output=True, text=True, errors="replace",
-                                    timeout=timeout, cwd=cwd, stdin=subprocess.DEVNULL, check=False, env=for_program_of(self))
+            # A program that prints one JSON document is shown by its messages only; the document is the result.
+            result = run_program([*start_command(program), *arguments[1:]], timeout=timeout, cwd=cwd, env=for_program_of(self),
+                                 shown=lambda line: not line.lstrip().startswith(("{", "[", "}", "]", '"')))
         except subprocess.TimeoutExpired:
             raise AdapterError(f"{arguments[0]} exceeded its {timeout:g}-second limit.") from None
         if result.returncode not in accepted:

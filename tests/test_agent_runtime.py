@@ -39,7 +39,7 @@ class AvailableInspector:
 class RecordingEngine(SecurityEngine):
     def __init__(self, result=None):
         self.calls = []
-        self.result = result or AssessmentResult("target-1", ["192.0.2.0/24"])
+        self.result = result or AssessmentResult("target-1", ["192.0.2.0/24"], [ToolExecution("netaddr", ExecutionStatus.COMPLETED)])
 
     def run_assessment(self, target, scope=None, scanners=None):
         self.calls.append((target, scope, scanners))
@@ -609,7 +609,7 @@ def test_secret_payloads_and_plan_text_are_rejected_and_sql_injection_is_paramet
     assert repository.get_assessment(record.assessment_id).state is AssessmentState.CREATED
     lifecycle.fail(record.assessment_id, RuntimeError("Bearer abcdefghijklmnop"))
     failed = repository.get_assessment(record.assessment_id)
-    assert failed.failure_message == "Assessment failed; sensitive exception details were not persisted."
+    assert failed.failure_message == "An internal error stopped the assessment (RuntimeError). Its details were not stored, because they could contain private data."
     assert "abcdefghijklmnop" not in str(repository.events(record.assessment_id))
     repository.close()
 

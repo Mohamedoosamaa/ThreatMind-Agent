@@ -54,7 +54,7 @@ class SecurityEngine:
 
     def run_assessment(self, target: Any, scope: Iterable[str] | None = None,
                        scanners: Iterable[str] | None = None, *, deadlines=None, authorization=None, audit=None,
-                       entry_point: str = "library", assessment_id: str | None = None):
+                       entry_point: str = "library", assessment_id: str | None = None, monitor=None):
         """Run one scoped assessment and return the existing AssessmentResult.
 
         Every operation passes the operation rules. ``authorization`` holds the approvals, consents and acknowledged
@@ -63,6 +63,8 @@ class SecurityEngine:
 
         ``deadlines`` optionally maps scanner names to ``ScannerDeadline`` values;
         those scanners run in an isolated process stopped at the deadline.
+
+        ``monitor`` (``core.execution_monitor.ExecutionMonitor``) receives each command and line of output while a tool runs.
         """
         if target is None:
             raise TypeError("target is required")
@@ -79,7 +81,7 @@ class SecurityEngine:
         if authorization is None and self.config.authorization is not None:
             authorization = self.config.authorization.for_new_assessment()
         return SecurityOrchestrator(manager, self.config.scope_manager, deadlines=deadlines, authorization=authorization,
-                                    audit=audit if audit is not None else self.config.audit, entry_point=entry_point,
+                                    audit=audit if audit is not None else self.config.audit, entry_point=entry_point, monitor=monitor,
                                     ).assess(candidate, assessment_id=assessment_id)
 
     def _implicit_plugins(self, target) -> PluginManager:
